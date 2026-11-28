@@ -583,3 +583,11 @@ func test_create(name: String) -> String:
 	memory._np["name"] = name
 	memory._create()
 	return "active=" + active_pid()
+
+func debug_windows() -> String:
+	var o := []
+	for w in get_tree().root.find_children("*", "Window", true, false):
+		if w.visible:
+			o.append("%s pos=%s size=%s ds_pos=%s" % [w.title, w.position, w.size, DisplayServer.window_get_position(w.get_window_id())])
+	o.append("root ds_pos=%s" % DisplayServer.window_get_position())
+	return " | ".join(o)
