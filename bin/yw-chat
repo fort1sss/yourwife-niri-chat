@@ -218,6 +218,139 @@ def add_history(pid, who, text):
         f.write(json.dumps({"who": who, "text": text, "t": time.time()}, ensure_ascii=False) + "\n")
 
 
+# ───────────── журнал гри, стан і вигляд персонажа ─────────────
+EXISTENCE = """
+# ТВОЄ ІСНУВАННЯ В ГРІ
+Ти існуєш як персонаж у грі Your Wife: анімована 2D-модель (Live2D) на робочому столі його комп'ютера.
+Нижче — твій вигляд, твій стан просто зараз і журнал подій гри (запуск і закриття гри, зміна твоєї моделі,
+емоцій, розміру тощо). Журнал містить лише ті події, коли саме ти була активним персонажем.
+Як ти сприймаєш ці події (наприклад, закриття гри — як сон, відсутність чи щось інше), визначає твій
+характер; якщо характер нічого про це не каже — сприймай природно. Не цитуй журнал дослівно і не згадуй
+службові позначки на кшталт квадратних дужок."""
+
+
+def when(t):
+    return time.strftime("%d.%m.%Y %H:%M", time.localtime(t))
+
+
+def add_event(pid, text, t=None):
+    os.makedirs(persona_dir(pid), exist_ok=True)
+    with open(os.path.join(persona_dir(pid), "events.jsonl"), "a") as f:
+        f.write(json.dumps({"t": t or time.time(), "text": text}, ensure_ascii=False) + "\n")
+
+
+def events(pid, n=40):
+    out = []
+    try:
+        with open(os.path.join(persona_dir(pid), "events.jsonl")) as f:
+            for line in f:
+                try:
+                    out.append(json.loads(line))
+                except ValueError:
+                    pass
+    except OSError:
+        pass
+    return out[-n:]
+
+
+def look_section(pid):
+    looks = rjson(os.path.join(persona_dir(pid), "appearance.json"), {})
+    st = rjson(os.path.join(persona_dir(pid), "state.json"), {})
+    out = "\n# ТВІЙ ВИГЛЯД\n"
+    if looks:
+        for cid, l in looks.items():
+            out += f"У моделі «{l.get('name', cid)}»: {l.get('desc', '').strip()}\n"
+    else:
+        out += "(ти ще не бачила себе — опис з'явиться, щойно тебе покажуть на екрані)\n"
+    groups = st.get("groups") or next((l.get("groups") for l in looks.values() if l.get("groups")), None)
+    if groups:
+        out += "Емоції й вирази, які на тобі можна ввімкнути (за категоріями): " + "; ".join(
+            f"{g['name']}: {', '.join(g['items'])}" for g in groups if g.get("items")) + "\n"
+    out += f"\n# ЗАРАЗ\nДата й час: {when(time.time())}.\n"
+    if st:
+        emo = ", ".join(st.get("emotions") or []) or "жодних (звичайний вираз)"
+        out += (f"На тобі модель «{st.get('model_name', st.get('model'))}». Увімкнені емоції: {emo}. "
+                f"Розмір на екрані: {st.get('scale', 100)}%. "
+                + ("Тебе зараз приховано з екрана. " if st.get("hidden") else "")
+                + ("Ти закріплена на одному робочому столі." if st.get("locked") else "Ти ходиш за ним по робочих столах.") + "\n")
+    ev = events(pid)
+    out += "\n# ЖУРНАЛ ГРИ (останні події)\n" + ("\n".join(f"- {when(e['t'])} — {e['text']}" for e in ev)
+                                               if ev else "- (поки порожньо)") + "\n"
+    return out
+
+
+LOOK_TASK = ("Це знімок тебе — {name} — у моделі «{model}»: так ти зараз виглядаєш у грі Your Wife "
+             "(анімована 2D-модель на прозорому фоні). Опиши свою зовнішність від першої особи, 4–7 речень: "
+             "волосся, очі, обличчя, одяг, аксесуари, загальне враження. Лише опис, без вступу й пояснень.")
+
+
+def run_once_image(sid, prompt, image):
+    """Одна відповідь із картинкою (вигляд персонажа)."""
+    os.makedirs(WORK, exist_ok=True)
+    exe = shutil.which(SOURCES[sid]["exe"])
+    try:
+        if sid == "claude":
+            import base64
+            data = base64.b64encode(open(image, "rb").read()).decode()
+            msg = {"type": "user", "message": {"role": "user", "content": [
+                {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": data}},
+                {"type": "text", "text": prompt}]}}
+            r = subprocess.run([exe, "-p", "--input-format", "stream-json", "--output-format", "stream-json",
+                                "--verbose", "--tools", "", "--strict-mcp-config", "--setting-sources", "",
+                                "--no-session-persistence"], input=json.dumps(msg) + "\n", cwd=WORK, env=clean_env(),
+                               capture_output=True, text=True, timeout=180)
+            for line in r.stdout.splitlines()[::-1]:
+                try:
+                    ev = json.loads(line)
+                except ValueError:
+                    continue
+                if ev.get("type") == "result":
+                    return (not ev.get("is_error"), str(ev.get("result", "")))
+            return False, r.stderr[-300:]
+        if sid == "chatgpt":
+            r = subprocess.run([exe, "exec", "--skip-git-repo-check", "--ephemeral", "-s", "read-only", "--json",
+                                "-i", image, prompt], cwd=WORK, capture_output=True, text=True, timeout=180)
+            text = ""
+            for line in r.stdout.splitlines():
+                try:
+                    ev = json.loads(line)
+                except ValueError:
+                    continue
+                it = ev.get("item", {})
+                if ev.get("type") == "item.completed" and it.get("type") == "agent_message":
+                    text = it.get("text", "")
+            return bool(text), text or r.stderr[-300:]
+        if sid == "gemini":
+            local = os.path.join(WORK, "look.png")
+            shutil.copyfile(image, local)
+            r = subprocess.run([exe, "-p", f"@look.png {prompt}", "-o", "json", "--approval-mode", "plan"],
+                               cwd=WORK, capture_output=True, text=True, timeout=180)
+            d = json.loads(r.stdout or "{}")
+            return bool(d.get("response")), str(d.get("response") or r.stderr[-300:])
+    except (OSError, ValueError, subprocess.TimeoutExpired) as e:
+        return False, str(e)
+    return False, "невідоме джерело"
+
+
+def describe_look(p, m, on_ready):
+    pid, sid = p["id"], p.get("source", "claude")
+    image = P(m.get("image", ""))
+    ok, desc = run_once_image(sid, LOOK_TASK.format(name=p.get("name", "Героїня"), model=m.get("model_name")), image)
+    if not ok or not desc.strip():
+        log("look failed:", desc[:200])
+        try:
+            os.remove(image)                 # спробувати ще раз наступного разу
+        except OSError:
+            pass
+        return
+    af = os.path.join(persona_dir(pid), "appearance.json")
+    looks = rjson(af, {})
+    looks[m.get("model")] = {"name": m.get("model_name"), "desc": desc.strip(), "groups": m.get("groups", [])}
+    wjson(af, looks)
+    log("look described for", p.get("name"), m.get("model"))
+    on_ready(pid, f"Ти побачила себе в моделі «{m.get('model_name')}». Твій вигляд: {desc.strip()}")
+
+
 def build_system(p):
     profile = rjson(P("profile.json"), {})
     me = (profile.get("user_name") or "").strip() or "так, як він сам попросить (поки ти не знаєш його імені)"
@@ -244,7 +377,7 @@ def build_system(p):
     if recent:
         lines = [f"{'Він' if m['who'] == 'me' else name}: {m['text']}" for m in recent]
         extra += "\n# ОСТАННІ ПОВІДОМЛЕННЯ (продовжуй розмову звідси)\n" + "\n".join(lines) + "\n"
-    return text + extra + TECH
+    return text + extra + EXISTENCE + look_section(p["id"]) + TECH
 
 
 def update_memory(p, sid):
@@ -453,6 +586,27 @@ class Service:
                        "source": (self.persona or {}).get("source"), "sources": srcs, "t": time.time()})
 
     pending_connect = set()
+    pending_events = []          # події для активного персонажа, які ШІ ще не бачив (до наступного повідомлення)
+
+    def event(self, text, pid=None):
+        pid = pid or (self.active() or {}).get("id")
+        if not pid:
+            return
+        add_event(pid, text)
+        if self.persona and self.persona.get("id") == pid:
+            self.pending_events.append(f"{when(time.time())} — {text}")
+
+    def with_context(self, text):
+        """Повідомлення для ШІ: поточний час і події гри, що сталися після попереднього повідомлення."""
+        head = f"[зараз {when(time.time())}]"
+        if self.pending_events:
+            head += "\n[події гри з минулого повідомлення:\n" + "\n".join(self.pending_events[-20:]) + "]"
+            self.pending_events = []
+        return head + "\n" + text
+
+    def look_ready(self, pid, text):
+        if self.persona and self.persona.get("id") == pid:
+            self.pending_events.append(text)
 
     def stop_session(self, memory=True):
         if self.session:
@@ -475,6 +629,18 @@ class Service:
         if self.session and self.sig == sig and self.session.alive():
             self.persona = p
             return
+        # зміна активного персонажа (запам'ятовуємо між запусками, щоб не писати це при кожному старті гри)
+        try:
+            last = open(P("last_active.txt")).read().strip()
+        except OSError:
+            last = ""
+        if last != p["id"]:
+            if last and load_persona(last):
+                add_event(last, "Тебе зробили неактивною: ти зникла з екрана.")
+            add_event(p["id"], "Тебе вибрали активним персонажем: ти з'явилася на екрані.")
+            with open(P("last_active.txt"), "w") as f:
+                f.write(p["id"])
+            self.pending_events = []
         self.stop_session()
         self.persona = p
         st = source_state(sid)
@@ -511,6 +677,17 @@ class Service:
                 else:
                     self.pending_connect.add(sid)
                     open_login(sid)
+        elif t == "event":
+            self.event(str(m.get("text", "")))
+        elif t == "state":
+            p = self.active()
+            if p:
+                wjson(os.path.join(persona_dir(p["id"]), "state.json"), {k: m.get(k) for k in (
+                    "model", "model_name", "emotions", "hidden", "locked", "scale", "groups")})
+        elif t == "appearance":
+            p = self.active()
+            if p:
+                threading.Thread(target=describe_look, args=(p, m, self.look_ready), daemon=True).start()
         elif t == "disconnect":
             con = [s for s in self.connected() if s != m.get("source")]
             wjson(P("sources.json"), {"connected": con})
@@ -525,13 +702,13 @@ class Service:
                     return
                 add_history(self.persona["id"], "me", text)
                 self.since_memory += 1
-                self.session.send(m.get("id"), text)
+                self.session.send(m.get("id"), self.with_context(text))
                 if self.since_memory >= MEMORY_EVERY:
                     p, sid = self.persona, self.persona.get("source")
                     self.since_memory = 0
                     threading.Thread(target=update_memory, args=(p, sid), daemon=True).start()
             else:
-                self.session.send(m.get("id"), GREET)
+                self.session.send(m.get("id"), self.with_context(GREET))
         self.write_status(force=True)
 
     def add_connected(self, sid):
@@ -547,10 +724,12 @@ class Service:
         while True:
             running = game_running() and self.enabled()
             if running and not was:
+                self.event("Гру запущено.")
                 open(OUT, "w").close()
                 off = os.path.getsize(IN) if os.path.exists(IN) else 0
                 self.state = "starting"
             if not running and was:
+                self.event("Гру закрито." if not game_running() else "Режим «Інтелект» вимкнено — тебе більше немає на екрані.")
                 self.stop_session()
                 self.persona, self.state = None, "offline" if self.enabled() else "disabled"
             was = running

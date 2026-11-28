@@ -23,6 +23,12 @@ When it's on:
   - **Chat history.** Every conversation, plus what she remembers and how she has changed.
 - **Memory.** Every few messages, and when the game closes, the service saves the important moments: what you told her, your plans, shared jokes, promises.
 - **Evolving personality.** The prompt only sets her starting personality. She shifts gradually with your relationship, and the shift is saved too. Her limits never change.
+- **She knows herself and the game** (every character, even with an empty custom prompt):
+  - **her look**: the first time she appears in one of her models, the game takes a render and the AI describes her appearance from it; that description and the model's emotion list go into her prompt;
+  - **her current state**: date and time, model, active emotions, size, hidden, pinned;
+  - **a game log**, only for the time she was the active character: game start and exit, model and emotion changes, size, hide/show, pin, chat window open/close. Events between messages arrive with the next message, timestamped.
+
+  So a prompt can say she knows she is a digital model and treats the game closing as sleep.
 - **She starts the conversation** the first time you open the chat with a new character.
 
 ## How it works
@@ -45,7 +51,9 @@ All three run without tools or file access. The service adds the memory and rece
 **Where the data lives:** in the mod folder (`…/app_userdata/你的老婆/mods/chat/`). Each persona gets a `personas/<id>/` subfolder with:
 - `persona.json`: the persona's settings;
 - `history.jsonl`: the conversation;
-- `memory.json`: her memory.
+- `memory.json`: her memory;
+- `events.jsonl`: her game log; `state.json`: her current state;
+- `appearance.json` and `look/<model>.png`: her appearance description and renders.
 
 ## Install
 

@@ -145,6 +145,8 @@ func set_active(pid: String) -> void:
 	f.store_string(pid)
 	f.close()
 	_shown_pid = "-"
+	_state = {}                                  # новий персонаж — стан і вигляд з нуля
+	_state_pid = ""
 	# героїня ще не одна з моделей персонажа — перевдягнути в першу
 	var models: Array = persona(pid).get("models", [])
 	var pet: Node = lk._pet()
@@ -301,7 +303,9 @@ func toggle() -> void:
 		return
 	if _win and _win.visible:
 		_win.hide()
+		game_event("Користувач закрив вікно чату.")
 		return
+	game_event("Користувач відкрив вікно чату.")
 	if _win == null:
 		_build()
 	_theme_key = ""
@@ -481,6 +485,7 @@ func _process(delta: float) -> void:
 	_read_out()
 	if _ticks % 5 == 0:
 		_read_status()
+		_watch_state()
 	if _win and _win.visible:
 		_restyle()
 		if _ticks % 10 == 0 and active_pid() != _shown_pid:
@@ -610,3 +615,86 @@ func _mdbg_ev(e: InputEvent, w: Window) -> void:
 	_mdbg.store_line("%d %s %s pos=%s pass=%s hover=%s" % [Time.get_ticks_msec(), w.title.left(14), e.get_class().replace("InputEventMouse", ""),
 		e.position, w.mouse_passthrough, hv.left(14)])
 	_mdbg.flush()
+
+# ───────────── Журнал гри для персонажа й знімок його вигляду ─────────────
+# Активний персонаж знає, що відбувається з ним у грі: запуск і закриття гри (пише служба), зміна
+# моделі, емоції, розмір, приховування, закріплення, вікно чату. Події пишемо лише для активного
+# персонажа — про інших він нічого не знає. Коли героїня вперше з'являється в одній із моделей
+# персонажа, робимо знімок вікна (PNG з прозорим фоном) — служба показує його ШІ, і той описує свій вигляд.
+var _state := {}
+var _state_pid := ""
+var _model_since := 0
+
+func game_event(text: String) -> void:
+	if is_enabled() and active_pid() != "":
+		command({"type": "event", "text": text})
+
+func _model_name(cid: String) -> String:
+	for md in model_names():
+		if md["id"] == cid:
+			return str(md["name"])
+	return cid
+
+func _watch_state() -> void:
+	var pid := active_pid()
+	var pet: Node = lk._pet()
+	if not is_enabled() or pid == "" or pet == null:
+		return
+	var st := {
+		"model": str(pet.get("_selected_character_id")),
+		"emotions": (lk.get("_active") as Array).duplicate(),
+		"hidden": bool(pet.get("_character_hidden")),
+		"locked": bool(lk.get("_locked")),
+		"scale": int(round(float(pet.get("_character_scale")) * 100)),
+	}
+	if pid != _state_pid:
+		_state_pid = pid
+		_state = {}
+	if st == _state:
+		_maybe_capture(pid, st)
+		return
+	var old := _state
+	_state = st
+	var mname := _model_name(st["model"])
+	if old.is_empty():
+		pass
+	else:
+		if old["model"] != st["model"]:
+			game_event("Твою модель змінено: «%s» → «%s»." % [_model_name(old["model"]), mname])
+			_model_since = Time.get_ticks_msec()
+		for e in st["emotions"]:
+			if not (old["emotions"] as Array).has(e):
+				game_event("Увімкнено емоцію/вираз «%s»." % e)
+		for e in old["emotions"]:
+			if not (st["emotions"] as Array).has(e):
+				game_event("Вимкнено емоцію/вираз «%s»." % e)
+		if old["hidden"] != st["hidden"]:
+			game_event("Тебе приховали з екрана." if st["hidden"] else "Тебе знову показали на екрані.")
+		if old["locked"] != st["locked"]:
+			game_event("Тебе закріпили на поточному робочому столі." if st["locked"] else "Тебе відкріпили: знову ходиш за користувачем по робочих столах.")
+		if old["scale"] != st["scale"]:
+			game_event("Твій розмір на екрані змінено: %d%% → %d%%." % [old["scale"], st["scale"]])
+	var groups := []
+	for g in lk.expr_groups():
+		groups.append({"name": g["name"], "items": g["items"]})
+	command({"type": "state", "model": st["model"], "model_name": mname, "emotions": st["emotions"],
+		"hidden": st["hidden"], "locked": st["locked"], "scale": st["scale"], "groups": groups})
+
+func _maybe_capture(pid: String, st: Dictionary) -> void:
+	var cid: String = st["model"]
+	var models: Array = persona(pid).get("models", [])
+	if st["hidden"] or not models.has(cid) or Time.get_ticks_msec() - _model_since < 3000:
+		return
+	var rel := "personas/%s/look/%s.png" % [pid, cid.validate_filename()]
+	if FileAccess.file_exists(DIR + rel):
+		return
+	var img: Image = get_tree().root.get_texture().get_image()
+	if img == null or img.is_empty():
+		return
+	DirAccess.make_dir_recursive_absolute(DIR + "personas/%s/look" % pid)
+	img.save_png(DIR + rel)
+	var emo := []
+	for g in lk.expr_groups():
+		emo.append({"name": g["name"], "items": g["items"]})
+	command({"type": "appearance", "model": cid, "model_name": _model_name(cid), "image": rel, "groups": emo})
+
