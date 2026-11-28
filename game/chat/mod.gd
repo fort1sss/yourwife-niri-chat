@@ -636,6 +636,8 @@ func _model_name(cid: String) -> String:
 	return cid
 
 func _watch_state() -> void:
+	if _ticks % 20 == 0:
+		ensure_model_info()
 	var pid := active_pid()
 	var pet: Node = lk._pet()
 	if not is_enabled() or pid == "" or pet == null:
@@ -651,7 +653,6 @@ func _watch_state() -> void:
 		_state_pid = pid
 		_state = {}
 	if st == _state:
-		_maybe_capture(pid, st)
 		return
 	var old := _state
 	_state = st
@@ -680,21 +681,85 @@ func _watch_state() -> void:
 	command({"type": "state", "model": st["model"], "model_name": mname, "emotions": st["emotions"],
 		"hidden": st["hidden"], "locked": st["locked"], "scale": st["scale"], "groups": groups})
 
-func _maybe_capture(pid: String, st: Dictionary) -> void:
-	var cid: String = st["model"]
-	var models: Array = persona(pid).get("models", [])
-	if st["hidden"] or not models.has(cid) or Time.get_ticks_msec() - _model_since < 3000:
-		return
-	var rel := "personas/%s/look/%s.png" % [pid, cid.validate_filename()]
-	if FileAccess.file_exists(DIR + rel):
-		return
-	var img: Image = get_tree().root.get_texture().get_image()
-	if img == null or img.is_empty():
-		return
-	DirAccess.make_dir_recursive_absolute(DIR + "personas/%s/look" % pid)
-	img.save_png(DIR + rel)
-	var emo := []
-	for g in lk.expr_groups():
-		emo.append({"name": g["name"], "items": g["items"]})
-	command({"type": "appearance", "model": cid, "model_name": _model_name(cid), "image": rel, "groups": emo})
+# ───────────── Вигляд і емоції персонажа — з файлів моделі ─────────────
+# Для кожної моделі персонажа служба читає файли моделі: model3.json, *.cdi3.json (людські назви параметрів
+# і частин), *.exp3.json (що змінює кожна емоція), атласи текстур і прев'ю — і просить ШІ описати вигляд
+# та кожну емоцію. Моделі з Майстерні служба читає сама; вбудовані лежать у пакеті гри (res://), тож їхні
+# файли ми копіюємо в теку персонажа (у потоці, щоб гра не підвисала). Робиться одразу для всіх моделей
+# персонажа — при створенні, а для вже створених — при запуску; нові моделі підхоплюються так само.
+var _requested := {}
+var _export_thread: Thread
 
+func ensure_model_info() -> void:
+	if not is_enabled() or (_export_thread and _export_thread.is_alive()):
+		return
+	var chars := {}
+	for c in lk._pet()._all_characters():
+		chars[str(c.get("id"))] = c
+	for p in personas():
+		var pid: String = p["id"]
+		for cid in p.get("models", []):
+			var key := "%s|%s" % [pid, cid]
+			if _requested.has(key) or FileAccess.file_exists(DIR + "personas/%s/look/%s.json" % [pid, str(cid).validate_filename()]):
+				continue
+			var entry = chars.get(cid)
+			if entry == null:
+				continue
+			_requested[key] = true
+			var path := str(entry.get("model"))
+			if path.begins_with("res://"):
+				_export_thread = Thread.new()
+				_export_thread.start(_export_builtin.bind(pid, str(cid), path))
+				return                                       # по одній вбудованій моделі за раз
+			command({"type": "model_info", "persona": pid, "model": cid, "model_name": _model_name(cid), "path": path})
+
+# у потоці: файли вбудованої моделі з пакета гри -> тека персонажа (текстури зменшені до 1024)
+func _export_builtin(pid: String, cid: String, path: String) -> void:
+	var rel := "personas/%s/look/%s_files" % [pid, cid.validate_filename()]
+	var out := DIR + rel
+	DirAccess.make_dir_recursive_absolute(out)
+	var dir := path.get_base_dir()
+	var mj = JSON.parse_string(FileAccess.get_file_as_string(path))
+	var f := FileAccess.open(out + "/model.model3.json", FileAccess.WRITE)
+	f.store_string(FileAccess.get_file_as_string(path))
+	f.close()
+	if typeof(mj) == TYPE_DICTIONARY:
+		var refs: Dictionary = mj.get("FileReferences", {})
+		var di := str(refs.get("DisplayInfo", ""))
+		if di != "":
+			var cf := FileAccess.open(out + "/model.cdi3.json", FileAccess.WRITE)
+			cf.store_string(FileAccess.get_file_as_string(dir.path_join(di)))
+			cf.close()
+		var i := 0
+		for t in refs.get("Textures", []):
+			var tex = load(dir.path_join(str(t)))
+			if tex is Texture2D:
+				var img: Image = (tex as Texture2D).get_image()
+				if img and not img.is_empty():
+					if img.is_compressed():
+						img.decompress()
+					if img.get_width() > 1024:
+						img.resize(1024, int(img.get_height() * 1024.0 / img.get_width()), Image.INTERPOLATE_BILINEAR)
+					img.save_png(out + "/texture_%02d.png" % i)
+					i += 1
+		for e in mj.get("FileReferences", {}).get("Expressions", []):
+			var ef := str(e.get("File", ""))
+			if ef != "":
+				var xf := FileAccess.open(out + "/" + ef.get_file(), FileAccess.WRITE)
+				xf.store_string(FileAccess.get_file_as_string(dir.path_join(ef)))
+				xf.close()
+	_export_done.call_deferred(pid, cid, rel)
+
+func _export_done(pid: String, cid: String, rel: String) -> void:
+	_export_thread.wait_to_finish()
+	# прев'ю у вбудованих моделей немає: якщо модель зараз на екрані — один знімок (без перемикання емоцій)
+	var pet: Node = lk._pet()
+	var shown := pet and str(pet.get("_selected_character_id")) == cid and not bool(pet.get("_character_hidden"))
+	var note := ""
+	if shown:
+		var img: Image = get_tree().root.get_texture().get_image()
+		if img and not img.is_empty():
+			img.save_png(DIR + rel + "/preview.png")
+			var emo := ", ".join(PackedStringArray(lk.get("_active")))
+			note = "на знімку ввімкнені емоції: " + emo if emo != "" else ""
+	command({"type": "model_info", "persona": pid, "model": cid, "model_name": _model_name(cid), "files": rel, "preview_note": note})

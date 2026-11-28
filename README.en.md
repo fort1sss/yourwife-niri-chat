@@ -24,7 +24,7 @@ When it's on:
 - **Memory.** Every few messages, and when the game closes, the service saves the important moments: what you told her, your plans, shared jokes, promises.
 - **Evolving personality.** The prompt only sets her starting personality. She shifts gradually with your relationship, and the shift is saved too. Her limits never change.
 - **She knows herself and the game** (every character, even with an empty custom prompt):
-  - **her look**: the first time she appears in one of her models, the game takes a render and the AI describes her appearance from it; that description and the model's emotion list go into her prompt;
+  - **her look and emotions**, read from the model files rather than screenshots: preview, texture atlases, `*.cdi3.json` (parameter and part names), `*.exp3.json` (what each emotion changes). The AI describes her appearance once, plus **what each emotion does** (e.g. "Halo Visibility: a halo appears above my head"); both go into her prompt and the log. This runs for all of her models when she is created, and for existing characters at startup, so new Workshop models are picked up too;
   - **her current state**: date and time, model, active emotions, size, hidden, pinned;
   - **a game log**, only for the time she was the active character: game start and exit, model and emotion changes, size, hide/show, pin, chat window open/close. Events between messages arrive with the next message, timestamped.
 
@@ -53,7 +53,7 @@ All three run without tools or file access. The service adds the memory and rece
 - `history.jsonl`: the conversation;
 - `memory.json`: her memory;
 - `events.jsonl`: her game log; `state.json`: her current state;
-- `appearance.json` and `look/<model>.png`: her appearance description and renders.
+- `appearance.json`: her look and emotion descriptions per model (`look/` holds markers and exported built-in model files).
 
 ## Install
 

@@ -262,10 +262,17 @@ def look_section(pid):
             out += f"У моделі «{l.get('name', cid)}»: {l.get('desc', '').strip()}\n"
     else:
         out += "(ти ще не бачила себе — опис з'явиться, щойно тебе покажуть на екрані)\n"
-    groups = st.get("groups") or next((l.get("groups") for l in looks.values() if l.get("groups")), None)
+    cur = looks.get(st.get("model")) or (next(iter(looks.values())) if looks else {})
+    emo = cur.get("emotions") or {}
+    groups = st.get("groups") or cur.get("groups")
+    if not groups and emo:
+        groups = [{"name": "Усі", "items": sorted(emo)}]
     if groups:
-        out += "Емоції й вирази, які на тобі можна ввімкнути (за категоріями): " + "; ".join(
-            f"{g['name']}: {', '.join(g['items'])}" for g in groups if g.get("items")) + "\n"
+        out += "Емоції й вирази, які на тобі можна ввімкнути (назва — що вона робить):\n"
+        for g in groups:
+            if g.get("items"):
+                out += f"  {g['name']}: " + "; ".join(f"«{n}» — {emo[n]}" if emo.get(n) else f"«{n}»"
+                                                      for n in g["items"]) + "\n"
     out += f"\n# ЗАРАЗ\nДата й час: {when(time.time())}.\n"
     if st:
         emo = ", ".join(st.get("emotions") or []) or "жодних (звичайний вираз)"
@@ -284,21 +291,26 @@ LOOK_TASK = ("Це знімок тебе — {name} — у моделі «{model
              "волосся, очі, обличчя, одяг, аксесуари, загальне враження. Лише опис, без вступу й пояснень.")
 
 
-def run_once_image(sid, prompt, image):
-    """Одна відповідь із картинкою (вигляд персонажа)."""
+def run_once_image(sid, prompt, images):
+    """Одна відповідь із картинками (вигляд персонажа й його емоції)."""
+    if isinstance(images, str):
+        images = [images]
     os.makedirs(WORK, exist_ok=True)
     exe = shutil.which(SOURCES[sid]["exe"])
     try:
         if sid == "claude":
             import base64
-            data = base64.b64encode(open(image, "rb").read()).decode()
-            msg = {"type": "user", "message": {"role": "user", "content": [
-                {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": data}},
-                {"type": "text", "text": prompt}]}}
+            content = []
+            for i, im in enumerate(images):
+                content.append({"type": "text", "text": f"Картинка {i}:"})
+                content.append({"type": "image", "source": {"type": "base64", "media_type": "image/png",
+                                                            "data": base64.b64encode(open(im, "rb").read()).decode()}})
+            content.append({"type": "text", "text": prompt})
+            msg = {"type": "user", "message": {"role": "user", "content": content}}
             r = subprocess.run([exe, "-p", "--input-format", "stream-json", "--output-format", "stream-json",
                                 "--verbose", "--tools", "", "--strict-mcp-config", "--setting-sources", "",
                                 "--no-session-persistence"], input=json.dumps(msg) + "\n", cwd=WORK, env=clean_env(),
-                               capture_output=True, text=True, timeout=180)
+                               capture_output=True, text=True, timeout=300)
             for line in r.stdout.splitlines()[::-1]:
                 try:
                     ev = json.loads(line)
@@ -308,8 +320,11 @@ def run_once_image(sid, prompt, image):
                     return (not ev.get("is_error"), str(ev.get("result", "")))
             return False, r.stderr[-300:]
         if sid == "chatgpt":
-            r = subprocess.run([exe, "exec", "--skip-git-repo-check", "--ephemeral", "-s", "read-only", "--json",
-                                "-i", image, prompt], cwd=WORK, capture_output=True, text=True, timeout=180)
+            args = [exe, "exec", "--skip-git-repo-check", "--ephemeral", "-s", "read-only", "--json"]
+            for im in images:
+                args += ["-i", im]
+            note = "Картинки додано по порядку: " + ", ".join(f"Картинка {i}" for i in range(len(images))) + ".\n"
+            r = subprocess.run(args + [note + prompt], cwd=WORK, capture_output=True, text=True, timeout=300)
             text = ""
             for line in r.stdout.splitlines():
                 try:
@@ -321,10 +336,13 @@ def run_once_image(sid, prompt, image):
                     text = it.get("text", "")
             return bool(text), text or r.stderr[-300:]
         if sid == "gemini":
-            local = os.path.join(WORK, "look.png")
-            shutil.copyfile(image, local)
-            r = subprocess.run([exe, "-p", f"@look.png {prompt}", "-o", "json", "--approval-mode", "plan"],
-                               cwd=WORK, capture_output=True, text=True, timeout=180)
+            refs = []
+            for i, im in enumerate(images):
+                local = f"look_{i:02d}.png"
+                shutil.copyfile(im, os.path.join(WORK, local))
+                refs.append(f"Картинка {i}: @{local}")
+            r = subprocess.run([exe, "-p", "\n".join(refs) + "\n" + prompt, "-o", "json", "--approval-mode", "plan"],
+                               cwd=WORK, capture_output=True, text=True, timeout=300)
             d = json.loads(r.stdout or "{}")
             return bool(d.get("response")), str(d.get("response") or r.stderr[-300:])
     except (OSError, ValueError, subprocess.TimeoutExpired) as e:
@@ -332,23 +350,153 @@ def run_once_image(sid, prompt, image):
     return False, "невідоме джерело"
 
 
-def describe_look(p, m, on_ready):
-    pid, sid = p["id"], p.get("source", "claude")
-    image = P(m.get("image", ""))
-    ok, desc = run_once_image(sid, LOOK_TASK.format(name=p.get("name", "Героїня"), model=m.get("model_name")), image)
-    if not ok or not desc.strip():
-        log("look failed:", desc[:200])
+STEAM = os.path.expanduser("~/.local/share/Steam")     # диск S: у префіксі гри
+
+
+def win_to_linux(path):
+    p = path.replace("\\", "/")
+    if p[:2].upper() == "S:":
+        return STEAM + p[2:]
+    if p[:2].upper() == "Z:":
+        return p[2:]
+    return p
+
+
+MODEL_TASK = """Ти — {name}. Нижче файли твоєї моделі «{model}» (гра Your Wife, анімована Live2D-модель на робочому столі).
+{images}
+Частини моделі (з її файлів): {parts}
+
+Емоції/вирази, які на тобі можна вмикати (з файлів *.exp3.json) — що кожна змінює в параметрах моделі:
+{listing}
+
+Поверни ЛИШЕ JSON без жодного іншого тексту:
+{{"look": "...", "emotions": {{"назва": "...", ...}}}}
+- look — опис твоєї зовнішності від першої особи, 4–7 речень: волосся, очі, обличчя, одяг, аксесуари, загальне враження
+  (з прев'ю, а якщо його немає — з атласів текстур: на них розкладені частини моделі).
+- emotions — для КОЖНОЇ назви зі списку: коротко (до 15 слів, від першої особи), що саме змінюється в тобі, коли її вмикають
+  (наприклад «рум'янець на щоках», «з'являються сльози з лівого ока», «зникає сорочка», «змінюється поза рук»).
+  Спирайся на назви параметрів і частин, значення та атласи текстур. Описи одягу — стримано й нейтрально.
+  Якщо емоцій немає — поверни порожній об'єкт."""
+
+
+def model_files(m):
+    """Файли моделі: з теки Майстерні (path) або з теки, куди мод скопіював вбудовану модель (files)."""
+    if m.get("files"):
+        d = P(m["files"])
+        model3 = os.path.join(d, "model.model3.json")
+    else:
+        model3 = win_to_linux(m.get("path", ""))
+        d = os.path.dirname(model3)
+    mj = rjson(model3, {})
+    refs = mj.get("FileReferences", {})
+    cdi = rjson(os.path.join(d, os.path.basename(refs.get("DisplayInfo", "")) if m.get("files") else
+                             os.path.join(d, refs.get("DisplayInfo", ""))), {}) if refs.get("DisplayInfo") else {}
+    names = {p.get("Id"): p.get("Name") for p in cdi.get("Parameters", [])}
+    parts = [p.get("Name") for p in cdi.get("Parts", []) if p.get("Name")]
+    exps = {}
+    for e in refs.get("Expressions", []):
+        f = os.path.join(d, os.path.basename(e.get("File", "")) if m.get("files") else e.get("File", ""))
+        exps[e.get("Name") or os.path.basename(f).replace(".exp3.json", "")] = f
+    for root in (d, os.path.dirname(d)):
         try:
-            os.remove(image)                 # спробувати ще раз наступного разу
+            for f in os.listdir(root):
+                if f.endswith(".exp3.json"):
+                    exps.setdefault(f[:-len(".exp3.json")], os.path.join(root, f))
         except OSError:
             pass
-        return
-    af = os.path.join(persona_dir(pid), "appearance.json")
-    looks = rjson(af, {})
-    looks[m.get("model")] = {"name": m.get("model_name"), "desc": desc.strip(), "groups": m.get("groups", [])}
-    wjson(af, looks)
-    log("look described for", p.get("name"), m.get("model"))
-    on_ready(pid, f"Ти побачила себе в моделі «{m.get('model_name')}». Твій вигляд: {desc.strip()}")
+    listing = []
+    for n in sorted(exps):
+        ex = rjson(exps[n], {})
+        ps = [f"{names.get(x.get('Id'), x.get('Id'))} ({x.get('Id')}) {x.get('Blend', 'Add')} {x.get('Value')}"
+              for x in ex.get("Parameters", [])]
+        listing.append((n, ps))
+    textures = []
+    for t in refs.get("Textures", []):
+        f = os.path.join(d, os.path.basename(t)) if m.get("files") else os.path.join(d, t)
+        if os.path.exists(f):
+            textures.append(f)
+    if m.get("files"):
+        textures = sorted(os.path.join(d, f) for f in os.listdir(d) if f.startswith("texture_") and f.endswith(".png"))
+    preview = None
+    cands = []
+    for root in (d, os.path.dirname(d)) if not m.get("files") else (d,):
+        try:
+            cands += [os.path.join(root, f) for f in os.listdir(root) if f.lower().endswith((".png", ".jpg", ".jpeg"))]
+        except OSError:
+            pass
+    cands = [c for c in cands if c not in textures and "texture" not in os.path.basename(c).lower()]
+    if cands:
+        preview = max(cands, key=os.path.getsize)
+    return {"listing": listing, "parts": parts, "textures": textures[:6], "preview": preview}
+
+
+def shrink(src, dst, size=1024):
+    try:
+        from PIL import Image
+        im = Image.open(src)
+        im.thumbnail((size, size))
+        im.save(dst, "PNG")
+        return dst
+    except Exception as e:
+        log("shrink failed:", src, e)
+        return None
+
+
+_look_lock = threading.Lock()
+
+
+def describe_look(p, m, on_ready):
+    """Вигляд і емоції моделі персонажа — з файлів моделі (без знімків екрана)."""
+    with _look_lock:                                    # по одній моделі за раз
+        pid, sid = p["id"], p.get("source", "claude")
+        name, cid = p.get("name", "Героїня"), str(m.get("model"))
+        info = model_files(m)
+        tmp = os.path.join(WORK, "look_src")
+        os.makedirs(tmp, exist_ok=True)
+        images, labels = [], []
+        if info["preview"]:
+            x = shrink(info["preview"], os.path.join(tmp, "preview.png"))
+            if x:
+                images.append(x)
+                labels.append("прев'ю — так ти виглядаєш" + (f" ({m['preview_note']})" if m.get("preview_note") else ""))
+        for i, t in enumerate(info["textures"]):
+            x = shrink(t, os.path.join(tmp, f"tex_{i}.png"))
+            if x:
+                images.append(x)
+                labels.append(f"атлас текстур {i} (частини моделі)")
+        img_txt = "\n".join(f"Картинка {i}: {l}" for i, l in enumerate(labels)) or "(картинок немає)"
+        listing = "\n".join(f"- «{n}»: {'; '.join(ps) or '—'}" for n, ps in info["listing"]) or "(емоцій немає)"
+        prompt = MODEL_TASK.format(name=name, model=m.get("model_name"), images=img_txt,
+                                   parts=", ".join(info["parts"][:120]) or "—", listing=listing)
+        ok, out = run_once_image(sid, prompt, images) if images else run_once(sid, prompt)
+        j = re.search(r"\{.*\}", out or "", re.S)
+        try:
+            data = json.loads(j.group(0)) if ok and j else None
+        except ValueError:
+            data = None
+        if not data:
+            log("look failed:", cid, (out or "")[:300])
+            return
+        desc = str(data.get("look", "")).strip()
+        emo_desc = {str(k): str(v).strip() for k, v in (data.get("emotions") or {}).items()}
+        af = os.path.join(persona_dir(pid), "appearance.json")
+        looks = rjson(af, {})
+        old = looks.get(cid, {})
+        looks[cid] = {"name": m.get("model_name"), "desc": desc, "emotions": emo_desc,
+                      "groups": old.get("groups") or [], "source": "files"}
+        wjson(af, looks)
+        wjson(os.path.join(persona_dir(pid), "look", cid.replace("/", "_") + ".json"),
+              {"done": time.time(), "emotions": len(emo_desc)})
+        log("look from files for", name, cid, len(emo_desc), "emotions")
+        on_ready(pid, f"Ти тепер знаєш, як виглядаєш у моделі «{m.get('model_name')}», і що робить кожна твоя емоція.")
+
+
+def emotion_desc(pid, name):
+    for l in rjson(os.path.join(persona_dir(pid), "appearance.json"), {}).values():
+        d = (l.get("emotions") or {}).get(name)
+        if d:
+            return d
+    return ""
 
 
 def build_system(p):
@@ -592,6 +740,11 @@ class Service:
         pid = pid or (self.active() or {}).get("id")
         if not pid:
             return
+        mm = re.search(r"емоцію/вираз «(.+?)»", text)
+        if mm:
+            d = emotion_desc(pid, mm.group(1))
+            if d:
+                text += f" ({d})"
         add_event(pid, text)
         if self.persona and self.persona.get("id") == pid:
             self.pending_events.append(f"{when(time.time())} — {text}")
@@ -684,8 +837,8 @@ class Service:
             if p:
                 wjson(os.path.join(persona_dir(p["id"]), "state.json"), {k: m.get(k) for k in (
                     "model", "model_name", "emotions", "hidden", "locked", "scale", "groups")})
-        elif t == "appearance":
-            p = self.active()
+        elif t == "model_info":
+            p = load_persona(str(m.get("persona", "")))
             if p:
                 threading.Thread(target=describe_look, args=(p, m, self.look_ready), daemon=True).start()
         elif t == "disconnect":
