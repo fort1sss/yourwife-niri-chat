@@ -387,7 +387,7 @@ def place_chat_window():
         wins = niri_json("windows")
     except Exception:
         return
-    chat = [w for w in wins if w.get("app_id") == GAME_APP and (w.get("title") or "") == CHAT_TITLE]
+    chat = [w for w in wins if w.get("app_id") == GAME_APP and (w.get("title") or "").startswith("YW ")]
     placed.intersection_update({w["id"] for w in chat})
     todo = [w for w in chat if w["id"] not in placed and w["layout"]["window_size"][0] >= 50]
     if not todo:
@@ -397,7 +397,9 @@ def place_chat_window():
     sw, sh = out["width"], out["height"]
     for w in todo:
         cw, ch = w["layout"]["window_size"]
-        if hero:
+        if w["title"] != CHAT_TITLE:                 # «Пам'ять», «Новий персонаж», «Історія» — по центру екрана
+            x, y = (sw - cw) // 2, max(40, (sh - ch) // 2)
+        elif hero:
             hx, hy = hero["layout"]["tile_pos_in_workspace_view"] or (0, 0)
             hw, hh = hero["layout"]["window_size"]
             x = hx - cw - 8 if hx - cw - 8 >= 0 else hx + hw + 8
