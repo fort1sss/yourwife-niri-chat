@@ -1,9 +1,9 @@
 // your-wife-niri-chat — чат із героїнею Your Wife.
 // Include from ~/.config/niri/config.kdl:   include "yw-chat.kdl"   (install.sh adds it)
 
-// Вікно чату: плаваюче, з фокусом (щоб одразу писати); поруч із героїнею його ставить yw-chat.
+// Вікна мода (чат, «Пам'ять», «Новий персонаж», «Історія»): плаваючі, з фокусом; чат ставить поруч із героїнею yw-chat.
 window-rule {
-    match app-id="^steam_app_3339420$" title="^YW Chat"
+    match app-id="^steam_app_3339420$" title="^YW "
     open-floating true
     open-focused true
     border { off; }

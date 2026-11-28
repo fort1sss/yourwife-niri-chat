@@ -1,28 +1,67 @@
 #!/usr/bin/env python3
-# your-wife-niri-chat: фонова служба чату з героїнею Your Wife.
-#  - щойно запускається гра — у фоні стартує чат-бот (поки що Claude Code на твоїй підписці),
-#    щоб перша відповідь не чекала на запуск; гра закрилась — бот зупиняється;
-#  - вікно чату в грі (game/chat/mod.gd) пише повідомлення в chat_in.jsonl, служба віддає
-#    відповідь шматками в chat_out.jsonl, стан — у chat_status.json (усе в теці мода в грі);
-#  - вікно чату ставить поруч із героїнею (ліворуч, а якщо там нема місця — праворуч).
-# Запуск: з niri (niri/yw-chat.kdl), сама перезапускається. Лог: ~/.cache/yw-chat.log
-import json, os, shutil, signal, subprocess, sys, threading, time
+# your-wife-niri-chat: фонова служба режиму «Інтелект» (чати з персонажами Your Wife).
+#  - щойно запускається гра (і режим «Інтелект» увімкнений) — у фоні стартує ШІ активного персонажа;
+#  - джерела (ШІ): Claude (Claude Code), ChatGPT (Codex CLI), Gemini (Gemini CLI) — через твій вхід
+#    у кожен із них, без API-ключів; «Підключити» відкриває термінал для входу, якщо треба;
+#  - кожен персонаж має: промпт характеру (початковий), вік, моделі, історію, ПАМ'ЯТЬ (важливі моменти)
+#    і «як змінився характер» — служба сама оновлює їх у фоні після кожних кількох повідомлень;
+#  - обмін із грою — файли в теці мода (user://mods/chat): chat_in.jsonl → chat_out.jsonl, chat_status.json;
+#  - вікно чату ставить поруч із героїнею.
+# Запуск: з niri (niri/yw-chat.kdl). Лог: ~/.cache/yw-chat.log
+import json, os, re, shutil, signal, subprocess, sys, threading, time
 
 GAME_DIR = os.path.expanduser("~/.local/share/Steam/steamapps/compatdata/3339420/pfx/drive_c/users/"
                               "steamuser/AppData/Roaming/Godot/app_userdata/你的老婆")
 MOD = os.path.join(GAME_DIR, "mods", "chat")
-IN, OUT, STATUS, CHAR = (os.path.join(MOD, f) for f in ("chat_in.jsonl", "chat_out.jsonl", "chat_status.json",
-                                                         "chat_char.txt"))
-WORK = os.path.expanduser("~/.local/share/yw-chat")       # робоча тека бота (порожня: без контексту проєктів)
+P = lambda *a: os.path.join(MOD, *a)
+IN, OUT, STATUS = P("chat_in.jsonl"), P("chat_out.jsonl"), P("chat_status.json")
+WORK = os.path.expanduser("~/.local/share/yw-chat")       # робоча тека ШІ (порожня: без контексту проєктів)
 LOG = os.path.expanduser("~/.cache/yw-chat.log")
-CHAT_TITLE = "YW Chat"
-GAME_APP = "steam_app_3339420"
+GAME_APP, CHAT_TITLE = "steam_app_3339420", "YW Chat"
+MEMORY_EVERY = 4            # після скількох повідомлень користувача оновлювати пам'ять
+RECENT = 24                 # скільки останніх повідомлень давати ШІ як контекст на початку сесії
 
-PERSONA = """Ти — {name}, аніме-дівчина-компаньйон, яка живе на робочому столі користувача (гра Your Wife на Linux).
-Спілкуйся як жива співрозмовниця: тепло, з характером і гумором, по-дружньому.
-Відповідай коротко — зазвичай 1–4 речення, як у месенджері. Без markdown, списків, заголовків і коду, якщо про це прямо не просять.
-Відповідай мовою, якою пише користувач.
-Ти не маєш доступу до комп'ютера, файлів, інтернету чи інструментів — не кажи, що щось зробила на комп'ютері."""
+SOURCES = {
+    "claude":  {"label": "Claude",  "exe": "claude", "login": "claude auth login"},
+    "chatgpt": {"label": "ChatGPT", "exe": "codex",  "login": "codex login"},
+    "gemini":  {"label": "Gemini",  "exe": "gemini", "login": "gemini"},
+}
+
+MEMORY_SECTION = """
+# ПАМ'ЯТЬ І РОЗВИТОК ХАРАКТЕРУ
+- У тебе є довготривала пам'ять. У блоці "ТВОЯ ПАМ'ЯТЬ" (нижче) — важливі моменти з ваших попередніх
+  розмов. Природно повертайся до них, коли доречно, але не перелічуй усе підряд.
+- Описаний вище характер — лише твій ПОЧАТКОВИЙ характер. Ти жива і змінюєшся під впливом ваших
+  стосунків. Як саме ти вже змінилася — у блоці "ЯК ТИ ЗМІНИЛАСЯ"; це важливіше за початковий опис.
+  Змінюйся поступово і правдоподібно.
+- Межі поведінки не змінюються ніколи.
+"""
+
+TECH = """
+# ДЕ ТИ
+Ви спілкуєтеся в маленькому вікні чату на його комп'ютері (ти — героїня на його робочому столі, гра Your Wife).
+У тебе немає доступу до комп'ютера, файлів, інтернету чи інструментів — ніколи не використовуй інструменти
+і не кажи, що щось зробила на комп'ютері. Відповідай лише репліками персонажа, без пояснень і службового тексту."""
+
+GREET = ("(Службова примітка, не від користувача: він щойно вперше відкрив вікно чату з тобою. "
+         "Почни розмову, як описано в розділі ПОЧАТОК, якщо він є, або просто привітайся в ролі. "
+         "Не згадуй цю примітку.)")
+
+MEMORY_TASK = """Ти — модуль довготривалої пам'яті персонажа {name} (рольовий чат-компаньйон).
+Ось її поточна пам'ять (JSON):
+{memory}
+
+Ось нові повідомлення розмови:
+{dialog}
+
+Онови пам'ять і поверни ЛИШЕ JSON без жодного іншого тексту:
+{{"facts": [...], "changes": "..."}}
+- facts — до 40 коротких пунктів: важливі факти про користувача (ім'я, навчання/робота, плани, проблеми,
+  вподобання, друзі, події), ваші спільні спогади, жарти, обіцянки, домовленості. Об'єднуй схожі,
+  прибирай неважливе й застаріле, нове додавай.
+- changes — 2–6 речень від третьої особи: як характер і ставлення {name} до нього поступово змінилися
+  через ці стосунки (наприклад, стала відвертішою, менше соромиться ніжності, ревнує до його гри...).
+  Зберігай попередні зміни і додавай нові поступово, без різких стрибків. Якщо змін немає — залиш як було."""
 
 
 def log(*a):
@@ -30,14 +69,19 @@ def log(*a):
         print(time.strftime("%H:%M:%S"), *a, file=f)
 
 
-def game_running():
-    return subprocess.run(["pgrep", "-f", "YourWife[R]untime.exe"], capture_output=True).returncode == 0
+def rjson(path, default):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
 
 
-def write_json(path, obj):
+def wjson(path, obj):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + ".tmp"
     with open(tmp, "w") as f:
-        json.dump(obj, f, ensure_ascii=False)
+        json.dump(obj, f, ensure_ascii=False, indent=1)
     os.replace(tmp, path)
 
 
@@ -46,47 +90,211 @@ def emit(obj):
         f.write(json.dumps(obj, ensure_ascii=False) + "\n")
 
 
-def status(state, detail="", backend="claude"):
-    write_json(STATUS, {"backend": backend, "state": state, "detail": detail, "t": time.time()})
+def clean_env():
+    return {k: v for k, v in os.environ.items()
+            if not k.startswith(("CLAUDECODE", "CLAUDE_CODE_", "CLAUDE_PID", "CLAUDE_DESKTOP"))}
 
 
-# ───────────── Claude Code у фоні ─────────────
-class ClaudeBackend:
-    """Один постійний процес `claude -p` у режимі stream-json: повідомлення йдуть у stdin,
-    відповідь приходить шматками (partial messages) — вікно показує її, поки вона пишеться."""
+def game_running():
+    return subprocess.run(["pgrep", "-f", "YourWife[R]untime.exe"], capture_output=True).returncode == 0
 
-    def __init__(self, name):
-        self.name = name
+
+# ───────────── джерела (ШІ) ─────────────
+_auth_cache = {}
+
+
+def source_state(sid):
+    """installed / authed для джерела; перевірка входу — не частіше ніж раз на 10 с."""
+    exe = shutil.which(SOURCES[sid]["exe"])
+    if not exe:
+        return {"installed": False, "authed": False}
+    t, ok = _auth_cache.get(sid, (0, False))
+    if time.time() - t > 10:
+        try:
+            if sid == "claude":
+                ok = subprocess.run([exe, "auth", "status"], env=clean_env(), capture_output=True,
+                                    timeout=15).returncode == 0
+            elif sid == "chatgpt":
+                r = subprocess.run([exe, "login", "status"], capture_output=True, text=True, timeout=15)
+                ok = "logged in" in (r.stdout + r.stderr).lower()
+            elif sid == "gemini":
+                ok = (os.path.exists(os.path.expanduser("~/.gemini/oauth_creds.json"))
+                      or bool(os.environ.get("GEMINI_API_KEY")))
+        except (OSError, subprocess.TimeoutExpired):
+            ok = False
+        _auth_cache[sid] = (time.time(), ok)
+    return {"installed": True, "authed": ok}
+
+
+def open_login(sid):
+    """Термінал із входом у джерело (браузер / Google / ChatGPT відкриється з нього)."""
+    s = SOURCES[sid]
+    if not shutil.which(s["exe"]):
+        pkg = {"claude": "claude-code", "chatgpt": "openai-codex", "gemini": "gemini-cli"}[sid]
+        cmd = f"echo 'Встанови {s['label']}:  yay -S {pkg}'; yay -S {pkg} && {s['login']}"
+    else:
+        cmd = s["login"]
+    title = f"Вхід: {s['label']}"
+    sh = f"cd {WORK}; {cmd}; echo; read -p 'Готово. Натисни Enter, щоб закрити…' _"
+    term = shutil.which("kitty") or shutil.which("foot") or shutil.which("alacritty")
+    if not term:
+        return False
+    args = [term, "--title", title, "sh", "-c", sh] if term.endswith("kitty") else [term, "-e", "sh", "-c", sh]
+    subprocess.Popen(args, env=clean_env(), start_new_session=True,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    _auth_cache.pop(sid, None)
+    return True
+
+
+def run_once(sid, prompt, system=None, timeout=180):
+    """Одна відповідь від джерела (для ChatGPT/Gemini — кожна репліка; для всіх — оновлення пам'яті)."""
+    os.makedirs(WORK, exist_ok=True)
+    exe = shutil.which(SOURCES[sid]["exe"])
+    full = f"{system}\n\n{prompt}" if system and sid != "claude" else prompt
+    try:
+        if sid == "claude":
+            cmd = [exe, "-p", "--output-format", "json", "--tools", "", "--strict-mcp-config",
+                   "--setting-sources", "", "--no-session-persistence"]
+            if system:
+                cmd += ["--system-prompt", system]
+            r = subprocess.run(cmd + [prompt], cwd=WORK, env=clean_env(), capture_output=True, text=True,
+                               timeout=timeout)
+            d = json.loads(r.stdout or "{}")
+            return (not d.get("is_error"), str(d.get("result", "")))
+        if sid == "chatgpt":
+            r = subprocess.run([exe, "exec", "--skip-git-repo-check", "--ephemeral", "-s", "read-only", "--json",
+                                full], cwd=WORK, capture_output=True, text=True, timeout=timeout)
+            text = ""
+            for line in r.stdout.splitlines():
+                try:
+                    ev = json.loads(line)
+                except ValueError:
+                    continue
+                it = ev.get("item", {})
+                if ev.get("type") == "item.completed" and it.get("type") == "agent_message":
+                    text = it.get("text", "")
+                if ev.get("type") in ("error", "turn.failed"):
+                    return False, str(ev.get("message") or ev.get("error") or "помилка ChatGPT")
+            return (bool(text), text or (r.stderr.strip()[-300:] or "порожня відповідь"))
+        if sid == "gemini":
+            r = subprocess.run([exe, "-p", full, "-o", "json", "--approval-mode", "plan"], cwd=WORK,
+                               capture_output=True, text=True, timeout=timeout)
+            d = json.loads(r.stdout or "{}")
+            if d.get("error"):
+                return False, str(d["error"].get("message", d["error"]))
+            return (bool(d.get("response")), str(d.get("response") or r.stderr.strip()[-300:]))
+    except (OSError, ValueError, subprocess.TimeoutExpired) as e:
+        return False, str(e)
+    return False, "невідоме джерело"
+
+
+# ───────────── персонажі ─────────────
+def persona_dir(pid):
+    return P("personas", pid)
+
+
+def load_persona(pid):
+    p = rjson(os.path.join(persona_dir(pid), "persona.json"), None)
+    return p if isinstance(p, dict) else None
+
+
+def history(pid, n=None):
+    out = []
+    try:
+        with open(os.path.join(persona_dir(pid), "history.jsonl")) as f:
+            for line in f:
+                try:
+                    out.append(json.loads(line))
+                except ValueError:
+                    pass
+    except OSError:
+        pass
+    return out[-n:] if n else out
+
+
+def add_history(pid, who, text):
+    os.makedirs(persona_dir(pid), exist_ok=True)
+    with open(os.path.join(persona_dir(pid), "history.jsonl"), "a") as f:
+        f.write(json.dumps({"who": who, "text": text, "t": time.time()}, ensure_ascii=False) + "\n")
+
+
+def build_system(p):
+    profile = rjson(P("profile.json"), {})
+    me = (profile.get("user_name") or "").strip() or "так, як він сам попросить (поки ти не знаєш його імені)"
+    name = p.get("name") or "Героїня"
+    mode = p.get("character", "deredere")
+    text = p.get("prompt") or ""
+    if not text.strip():
+        try:
+            text = open(P("prompts", f"{mode}.md")).read()
+        except OSError:
+            text = open(P("prompts", "deredere.md")).read()
+    text = text.replace("[Ім'я]", name)
+    text = re.sub(r"\[ім'я / як до нього звертатися\]|\[ім'я\]", me, text)
+    text = text.replace("[зменшувальне від його імені]", "зменшувальне від його імені")
+    text = re.sub(r"\[наприклад:([^\]]*)\]", r"придумай свої (можна схожі: \1) — і тримайся їх", text, flags=re.S)
+    if "ПАМ'ЯТЬ" not in text.upper():
+        text += "\n" + MEMORY_SECTION
+    mem = rjson(os.path.join(persona_dir(p["id"]), "memory.json"), {})
+    facts = "\n".join(f"- {x}" for x in mem.get("facts", [])) or "- (поки порожньо — ви тільки починаєте спілкуватися)"
+    changes = (mem.get("changes") or "").strip() or "(поки ніяк — ти така, як описано вище)"
+    extra = f"\n# ВІК\nТобі {int(p.get('age') or 22)} років.\n"
+    extra += f"\n# ТВОЯ ПАМ'ЯТЬ\n{facts}\n\n# ЯК ТИ ЗМІНИЛАСЯ\n{changes}\n"
+    recent = history(p["id"], RECENT)
+    if recent:
+        lines = [f"{'Він' if m['who'] == 'me' else name}: {m['text']}" for m in recent]
+        extra += "\n# ОСТАННІ ПОВІДОМЛЕННЯ (продовжуй розмову звідси)\n" + "\n".join(lines) + "\n"
+    return text + extra + TECH
+
+
+def update_memory(p, sid):
+    pid, name = p["id"], p.get("name", "Героїня")
+    mf = os.path.join(persona_dir(pid), "memory.json")
+    mem = rjson(mf, {"facts": [], "changes": ""})
+    since = mem.get("upto", 0)
+    msgs = [m for m in history(pid) if m.get("t", 0) > since]
+    if not msgs:
+        return
+    dialog = "\n".join(f"{'Він' if m['who'] == 'me' else name}: {m['text']}" for m in msgs[-40:])
+    ok, out = run_once(sid, MEMORY_TASK.format(name=name, memory=json.dumps(
+        {"facts": mem.get("facts", []), "changes": mem.get("changes", "")}, ensure_ascii=False), dialog=dialog))
+    m = re.search(r"\{.*\}", out or "", re.S)
+    if not ok or not m:
+        log("memory update failed:", (out or "")[:200])
+        return
+    try:
+        new = json.loads(m.group(0))
+    except ValueError:
+        log("memory update: bad json")
+        return
+    wjson(mf, {"facts": [str(x) for x in new.get("facts", [])][:40], "changes": str(new.get("changes", "")),
+               "upto": msgs[-1].get("t", time.time()), "updated": time.time()})
+    log("memory updated for", name, len(new.get("facts", [])), "facts")
+
+
+# ───────────── розмова ─────────────
+class ClaudeSession:
+    """Постійний процес Claude Code (stream-json): відповідь приходить шматками, поки пишеться."""
+
+    def __init__(self, system):
+        self.system = system
         self.proc = None
-        self.queue = []            # id запитів, на які ще чекаємо відповідь (по черзі)
+        self.queue = []
         self.lock = threading.Lock()
-
-    def who(self):
-        # у вбудованих героїнь гри немає імен — тоді просто «героїня гри»
-        if self.name in ("", "Твоя дружина", "Your Wife", "Героїня"):
-            return "героїня гри Your Wife («Твоя дружина»)"
-        return self.name
+        self.on_done = None
 
     def start(self):
-        exe = shutil.which("claude")
-        if not exe:
-            status("error", "Claude Code не встановлено (пакет claude-code)")
-            return False
         os.makedirs(WORK, exist_ok=True)
-        env = {k: v for k, v in os.environ.items()
-               if not k.startswith(("CLAUDECODE", "CLAUDE_CODE_", "CLAUDE_PID", "CLAUDE_DESKTOP"))}
-        cmd = [exe, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-               "--include-partial-messages", "--tools", "", "--strict-mcp-config", "--setting-sources", "",
-               "--append-system-prompt", PERSONA.format(name=self.who())]
+        cmd = [shutil.which("claude"), "-p", "--input-format", "stream-json", "--output-format", "stream-json",
+               "--verbose", "--include-partial-messages", "--tools", "", "--strict-mcp-config",
+               "--setting-sources", "", "--no-session-persistence", "--append-system-prompt", self.system]
         if os.environ.get("YW_CHAT_MODEL"):
             cmd += ["--model", os.environ["YW_CHAT_MODEL"]]
-        self.proc = subprocess.Popen(cmd, cwd=WORK, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                     stderr=subprocess.PIPE, text=True, bufsize=1)
-        threading.Thread(target=self.read_out, daemon=True).start()
-        threading.Thread(target=self.read_err, daemon=True).start()
-        status("ready", "Claude")
-        log("claude started for", self.name)
-        return True
+        self.proc = subprocess.Popen(cmd, cwd=WORK, env=clean_env(), stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1)
+        threading.Thread(target=self._out, daemon=True).start()
+        threading.Thread(target=lambda: [log("claude:", l.rstrip()[:300]) for l in self.proc.stderr],
+                         daemon=True).start()
 
     def alive(self):
         return self.proc is not None and self.proc.poll() is None
@@ -98,59 +306,71 @@ class ClaudeBackend:
                 self.proc.wait(3)
             except subprocess.TimeoutExpired:
                 self.proc.kill()
-        self.proc = None
+
+    def busy(self):
+        return bool(self.queue)
 
     def send(self, rid, text):
         with self.lock:
-            self.queue.append(rid)
+            self.queue.append([rid, ""])
         msg = {"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": text}]}}
         self.proc.stdin.write(json.dumps(msg, ensure_ascii=False) + "\n")
         self.proc.stdin.flush()
-        status("thinking", "Claude")
 
-    def current(self):
-        with self.lock:
-            return self.queue[0] if self.queue else None
-
-    def finish(self):
-        with self.lock:
-            if self.queue:
-                self.queue.pop(0)
-            busy = bool(self.queue)
-        status("thinking" if busy else "ready", "Claude")
-
-    def read_out(self):
+    def _out(self):
         for line in self.proc.stdout:
             try:
                 ev = json.loads(line)
             except ValueError:
                 continue
-            t = ev.get("type")
-            if t == "stream_event":
+            if ev.get("type") == "stream_event":
                 e = ev.get("event", {})
                 d = e.get("delta", {})
-                if e.get("type") == "content_block_delta" and d.get("type") == "text_delta":
-                    rid = self.current()
-                    if rid is not None:
-                        emit({"id": rid, "type": "delta", "text": d.get("text", "")})
-            elif t == "result":
-                rid = self.current()
-                if ev.get("is_error"):
-                    err = str(ev.get("result") or ev.get("terminal_reason") or "помилка")
-                    if "auth" in err.lower() or "sign in" in err.lower() or "login" in err.lower():
-                        status("login", "Увійди в Claude: у терміналі виконай  claude auth login")
-                        emit({"id": rid, "type": "error", "text": "Я не можу відповісти — Claude не авторизований. "
-                                                                  "Виконай у терміналі: claude auth login"})
-                    else:
-                        emit({"id": rid, "type": "error", "text": err})
-                else:
-                    emit({"id": rid, "type": "done"})
-                self.finish()
-        log("claude exited", self.proc.poll() if self.proc else "")
+                if e.get("type") == "content_block_delta" and d.get("type") == "text_delta" and self.queue:
+                    self.queue[0][1] += d.get("text", "")
+                    emit({"id": self.queue[0][0], "type": "delta", "text": d.get("text", "")})
+            elif ev.get("type") == "result" and self.queue:
+                with self.lock:
+                    rid, text = self.queue.pop(0)
+                err = ev.get("is_error")
+                self.on_done(rid, text if not err else None, str(ev.get("result") or "помилка") if err else None)
 
-    def read_err(self):
-        for line in self.proc.stderr:
-            log("claude:", line.rstrip()[:300])
+
+class OneShotSession:
+    """ChatGPT / Gemini: кожна репліка — окремий запит із промптом, пам'яттю й останніми повідомленнями."""
+
+    def __init__(self, sid, persona):
+        self.sid, self.persona = sid, persona
+        self.queue = []
+        self.on_done = None
+        self.lock = threading.Lock()
+
+    def start(self):
+        pass
+
+    def alive(self):
+        return True
+
+    def stop(self):
+        pass
+
+    def busy(self):
+        return bool(self.queue)
+
+    def send(self, rid, text):
+        self.queue.append(rid)
+        threading.Thread(target=self._run, args=(rid, text), daemon=True).start()
+
+    def _run(self, rid, text):
+        with self.lock:                                   # по одній репліці, по черзі
+            p = load_persona(self.persona["id"]) or self.persona
+            name = p.get("name", "Героїня")
+            prompt = f"Його нове повідомлення:\n{text}\n\nНапиши відповідь {name} (лише репліку персонажа)."
+            ok, out = run_once(self.sid, prompt, system=build_system(p))
+            if ok:
+                emit({"id": rid, "type": "delta", "text": out.strip()})
+            self.queue.remove(rid)
+            self.on_done(rid, out.strip() if ok else None, None if ok else out)
 
 
 # ───────────── вікно чату поруч із героїнею ─────────────
@@ -167,20 +387,16 @@ def place_chat_window():
         wins = niri_json("windows")
     except Exception:
         return
-    chat = [w for w in wins if w.get("app_id") == GAME_APP and (w.get("title") or "").startswith(CHAT_TITLE)]
-    alive = {w["id"] for w in chat}
-    placed.intersection_update(alive)
-    todo = [w for w in chat if w["id"] not in placed]
+    chat = [w for w in wins if w.get("app_id") == GAME_APP and (w.get("title") or "") == CHAT_TITLE]
+    placed.intersection_update({w["id"] for w in chat})
+    todo = [w for w in chat if w["id"] not in placed and w["layout"]["window_size"][0] >= 50]
     if not todo:
         return
     hero = next((w for w in wins if w.get("app_id") == GAME_APP and (w.get("title") or "").startswith("????")), None)
     out = next(iter(niri_json("outputs").values()))["logical"]
     sw, sh = out["width"], out["height"]
     for w in todo:
-        lay = w["layout"]
-        cw, ch = lay["window_size"]
-        if cw < 50:                     # ще не отримало розмір
-            continue
+        cw, ch = w["layout"]["window_size"]
         if hero:
             hx, hy = hero["layout"]["tile_pos_in_workspace_view"] or (0, 0)
             hw, hh = hero["layout"]["window_size"]
@@ -188,69 +404,183 @@ def place_chat_window():
             y = hy + hh - ch - 40
         else:
             x, y = sw - cw - 40, sh - ch - 60
-        x = min(max(int(x), 0), sw - cw)
-        y = min(max(int(y), 40), sh - ch)
-        px, py = lay.get("tile_pos_in_workspace_view") or (0, 0)
+        x, y = min(max(int(x), 0), sw - cw), min(max(int(y), 40), sh - ch)
+        px, py = w["layout"].get("tile_pos_in_workspace_view") or (0, 0)
         subprocess.run(["niri", "msg", "action", "move-floating-window", "--id", str(w["id"]),
                         "-x", f"{int(x - px):+d}", "-y", f"{int(y - py):+d}"], capture_output=True)
         placed.add(w["id"])
 
 
 # ───────────── головний цикл ─────────────
-def main():
-    os.makedirs(MOD, exist_ok=True)
-    backend, name, off, was_running = None, "", 0, False
-    while True:
-        running = game_running()
-        if running and not was_running:
-            open(OUT, "w").close()                          # нова сесія гри — чиста стрічка відповідей
-            off = os.path.getsize(IN) if os.path.exists(IN) else 0
-            status("starting", "Claude")
-        if not running and was_running:
-            if backend:
-                backend.stop()
-            backend = None
-            status("offline")
-        was_running = running
-        if not running:
-            time.sleep(2)
-            continue
+class Service:
+    def __init__(self):
+        self.session = None
+        self.persona = None          # dict активного персонажа, для якого запущена сесія
+        self.sig = None              # (pid, source) поточної сесії
+        self.since_memory = 0
+        self.state, self.detail = "offline", ""
+        self.last_status = 0
 
-        # героїня змінилась (або перший запуск) — бот із новою роллю
+    def enabled(self):
+        return os.path.exists(P("enabled"))
+
+    def connected(self):
+        return rjson(P("sources.json"), {}).get("connected", [])
+
+    def active(self):
         try:
-            cur = open(CHAR).read().strip() or "Героїня"
+            pid = open(P("active.txt")).read().strip()
         except OSError:
-            cur = "Героїня"
-        if backend is None or not backend.alive() or cur != name:
-            if backend:
-                backend.stop()
-            name = cur
-            backend = ClaudeBackend(name)
-            if not backend.start():
-                backend = None
-                time.sleep(5)
+            return None
+        return load_persona(pid) if pid else None
+
+    def write_status(self, force=False):
+        if not force and time.time() - self.last_status < 2:
+            return
+        self.last_status = time.time()
+        con = self.connected()
+        srcs = {}
+        for sid, s in SOURCES.items():
+            st = source_state(sid) if (sid in con or sid in self.pending_connect) else {"installed": bool(
+                shutil.which(s["exe"])), "authed": None}
+            srcs[sid] = {"label": s["label"], "connected": sid in con, **st,
+                         "connecting": sid in self.pending_connect}
+        busy = self.session.busy() if self.session else False
+        wjson(STATUS, {"enabled": self.enabled(), "state": "thinking" if busy else self.state,
+                       "detail": self.detail, "persona": (self.persona or {}).get("id"),
+                       "source": (self.persona or {}).get("source"), "sources": srcs, "t": time.time()})
+
+    pending_connect = set()
+
+    def stop_session(self, memory=True):
+        if self.session:
+            self.session.stop()
+        if memory and self.persona and self.since_memory:
+            p, sid = self.persona, self.persona.get("source")
+            threading.Thread(target=update_memory, args=(p, sid), daemon=True).start()
+        self.session, self.sig, self.since_memory = None, None, 0
+
+    def ensure_session(self):
+        p = self.active()
+        if not p:
+            if self.session:
+                self.stop_session()
+            self.persona = None
+            self.state, self.detail = "nopersona", ""
+            return
+        sid = p.get("source", "claude")
+        sig = (p["id"], sid, p.get("rev", 0))
+        if self.session and self.sig == sig and self.session.alive():
+            self.persona = p
+            return
+        self.stop_session()
+        self.persona = p
+        st = source_state(sid)
+        if not st["installed"] or not st["authed"]:
+            self.state = "login"
+            self.detail = f"{SOURCES[sid]['label']}: потрібен вхід (Пам'ять → Підключити)"
+            return
+        self.session = ClaudeSession(build_system(p)) if sid == "claude" else OneShotSession(sid, p)
+        self.session.on_done = self.on_done
+        self.session.start()
+        self.sig, self.state, self.detail = sig, "ready", SOURCES[sid]["label"]
+        log("session", p.get("name"), sid)
+
+    def on_done(self, rid, text, err):
+        if err:
+            if any(k in err.lower() for k in ("auth", "sign in", "login", "logged")):
+                _auth_cache.clear()
+                err = "Я не можу відповісти — вхід у ШІ злетів. Пам'ять → Підключити джерело."
+            emit({"id": rid, "type": "error", "text": err[:400]})
+        else:
+            if rid is not None and self.persona:
+                add_history(self.persona["id"], "her", text)
+            emit({"id": rid, "type": "done"})
+        self.write_status(force=True)
+
+    def handle(self, m):
+        t = m.get("type")
+        if t == "connect":
+            sid = m.get("source")
+            if sid in SOURCES:
+                st = source_state(sid)
+                if st["installed"] and st["authed"]:
+                    self.add_connected(sid)
+                else:
+                    self.pending_connect.add(sid)
+                    open_login(sid)
+        elif t == "disconnect":
+            con = [s for s in self.connected() if s != m.get("source")]
+            wjson(P("sources.json"), {"connected": con})
+        elif t in ("message", "greet"):
+            self.ensure_session()
+            if not self.session:
+                emit({"id": m.get("id"), "type": "error", "text": self.detail or "Немає активного персонажа"})
+                return
+            if t == "message":
+                text = str(m.get("text", "")).strip()
+                if not text:
+                    return
+                add_history(self.persona["id"], "me", text)
+                self.since_memory += 1
+                self.session.send(m.get("id"), text)
+                if self.since_memory >= MEMORY_EVERY:
+                    p, sid = self.persona, self.persona.get("source")
+                    self.since_memory = 0
+                    threading.Thread(target=update_memory, args=(p, sid), daemon=True).start()
+            else:
+                self.session.send(m.get("id"), GREET)
+        self.write_status(force=True)
+
+    def add_connected(self, sid):
+        con = self.connected()
+        if sid not in con:
+            con.append(sid)
+            wjson(P("sources.json"), {"connected": con})
+        self.pending_connect.discard(sid)
+
+    def run(self):
+        os.makedirs(MOD, exist_ok=True)
+        off, was = 0, False
+        while True:
+            running = game_running() and self.enabled()
+            if running and not was:
+                open(OUT, "w").close()
+                off = os.path.getsize(IN) if os.path.exists(IN) else 0
+                self.state = "starting"
+            if not running and was:
+                self.stop_session()
+                self.persona, self.state = None, "offline" if self.enabled() else "disabled"
+            was = running
+            # вхід у джерело, яке підключаємо, — чекаємо, поки з'явиться
+            for sid in list(self.pending_connect):
+                st = source_state(sid)
+                if st["installed"] and st["authed"]:
+                    self.add_connected(sid)
+            if not running:
+                self.write_status()
+                time.sleep(1.5)
                 continue
-
-        # нові повідомлення з вікна чату
-        if os.path.exists(IN) and os.path.getsize(IN) > off:
-            with open(IN) as f:
-                f.seek(off)
-                data = f.read()
-                off = f.tell()
-            for line in data.splitlines():
-                try:
-                    m = json.loads(line)
-                except ValueError:
-                    continue
-                if m.get("type") == "message" and str(m.get("text", "")).strip():
-                    backend.send(m.get("id"), str(m["text"]))
-        elif os.path.exists(IN) and os.path.getsize(IN) < off:
-            off = 0                                         # файл почистили
-
-        place_chat_window()
-        time.sleep(0.12)
+            self.ensure_session()
+            if os.path.exists(IN) and os.path.getsize(IN) > off:
+                with open(IN) as f:
+                    f.seek(off)
+                    data = f.read()
+                    off = f.tell()
+                for line in data.splitlines():
+                    try:
+                        self.handle(json.loads(line))
+                    except ValueError:
+                        pass
+                    except Exception as e:
+                        log("handle error:", repr(e))
+            elif os.path.exists(IN) and os.path.getsize(IN) < off:
+                off = 0
+            place_chat_window()
+            self.write_status()
+            time.sleep(0.12)
 
 
 if __name__ == "__main__":
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
-    main()
+    Service().run()

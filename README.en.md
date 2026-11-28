@@ -1,6 +1,6 @@
 # your-wife-niri-chat
 
-A mod for **[yourwife-linux-niri](https://github.com/fort1sss/yourwife-linux-niri)**: chat with your Your Wife character through an AI. Claude for now; ChatGPT and Gemini will follow.
+A mod for **[yourwife-linux-niri](https://github.com/fort1sss/yourwife-linux-niri)** that adds an **Intelligence (chat system)** mode. Your Wife characters become personas you can talk to through **Claude**, **ChatGPT** or **Gemini**. Each persona has her own personality and memory, and changes over time.
 
 [Українською](README.md)
 
@@ -8,30 +8,44 @@ A mod for **[yourwife-linux-niri](https://github.com/fort1sss/yourwife-linux-nir
 
 ![Chatting with the character](docs/chat.webp)
 
-## Features
+## Intelligence mode
 
-- **Chat window** opens with a **click on the character** or a **hotkey**. The hotkey defaults to `Mod+Ctrl+M` and can be changed in her menu (Hotkeys → Chat with the character) or in the game settings. Double-click still locks her and dragging still moves her; only a single click opens the chat.
-- **Same theme as her menu**: light, dark or black scheme with your colours.
-- **Placed next to her**: on the left, or on the right if there's no room.
-- **The AI starts in the background together with the game**, so the first reply doesn't wait for it to start. It stops when the game exits.
-- **Replies stream in as they are written**, emoji included.
-- **History is kept per character.**
-- **She stays in character**: short, warm replies in your language. She has no access to your computer, files or the internet.
+Turn it on with the switch in the **game Settings**. While it's off, the game is exactly what the adaptation gives you; the switch is the only trace of the mod.
+
+When it's on:
+
+- **Chat window.** Open it by **clicking the character** or with a **hotkey** (default `Mod+Ctrl+M`, changeable in Hotkeys or Settings). Double-click still locks her and dragging still moves her.
+- **The "Пам'ять" (Memory) menu entry** has:
+  - **Sources (AI).** Connect Claude, ChatGPT or Gemini. DeepSeek, Grok, Mistral and Ollama are listed as coming soon. If you need to sign in, a terminal opens for it. No API keys; it uses your own subscriptions.
+  - **Your name**, so the characters know what to call you.
+  - **New character.** Pick the source, name, age (18+), one or several models, and a personality: **Tsundere**, **Deredere**, **your own prompt**, or **a base personality you edit**.
+  - **Active character.** "Choose character" then lists only her models.
+  - **Chat history.** Every conversation, plus what she remembers and how she has changed.
+- **Memory.** Every few messages, and when the game closes, the service saves the important moments: what you told her, your plans, shared jokes, promises.
+- **Evolving personality.** The prompt only sets her starting personality. She shifts gradually with your relationship, and the shift is saved too. Her limits never change.
+- **She starts the conversation** the first time you open the chat with a new character.
 
 ## How it works
 
 | Part | What it does |
 |---|---|
-| `game/chat/mod.gd` | The in-game part: chat window, history, hotkey, click on the character. Loaded by the adaptation's mod hook from `user://mods/chat/mod.gd` |
-| `bin/yw-chat` | Background service. It waits for the game and keeps one Claude Code process running. It relays messages and replies, and places the chat window next to her |
-| `niri/yw-chat.kdl` | Chat window rule and service autostart |
+| `game/chat/mod.gd` | Intelligence mode in the game: settings switch, menu entry, hotkey, click, chat window, model filter |
+| `game/chat/memory.gd` | The Memory, New character and Chat history windows |
+| `game/chat/prompts/*.md` | The two base personalities, each with a memory and personality-growth section |
+| `bin/yw-chat` | Background service: starts the active persona's AI with the game, relays messages, keeps history, updates memory, opens source sign-in, and places the chat window next to her |
+| `niri/yw-chat.kdl` | Window rules and service autostart |
 
-The Claude Code process is `claude -p --input-format stream-json …` without tools, MCP servers or your project settings. The mod and the service talk through files in the mod folder: `chat_in.jsonl`, `chat_out.jsonl` and `chat_status.json`.
+**How the service talks to each AI:**
+- **Claude:** Claude Code (`claude -p`, streamed).
+- **ChatGPT:** Codex CLI (`codex exec`).
+- **Gemini:** Gemini CLI (`gemini -p`).
 
-## Requirements
+All three run without tools or file access. The service adds the memory and recent messages to the prompt every time.
 
-- [yourwife-linux-niri](https://github.com/fort1sss/yourwife-linux-niri) with mod support (2026-11-28 or newer).
-- **Claude Code** (`yay -S claude-code`), signed in once with `claude auth login`. It uses your Claude subscription; no API key is needed.
+**Where the data lives:** in the mod folder (`…/app_userdata/你的老婆/mods/chat/`). Each persona gets a `personas/<id>/` subfolder with:
+- `persona.json`: the persona's settings;
+- `history.jsonl`: the conversation;
+- `memory.json`: her memory.
 
 ## Install
 
@@ -39,20 +53,27 @@ The Claude Code process is `claude -p --input-format stream-json …` without to
 git clone https://github.com/fort1sss/your-wife-niri-chat && cd your-wife-niri-chat
 ./install.sh
 ```
-Then log out of niri and back in to start the service, and restart the game.
+Install the AIs you want:
+- Claude: `yay -S claude-code`
+- ChatGPT: `sudo pacman -S openai-codex`
+- Gemini: `sudo pacman -S gemini-cli`
+
+Then:
+1. Log out of niri and back in.
+2. Turn on **Intelligence** in the game settings.
+3. In the Memory window, connect a source and create a character.
 
 ## Settings
 
 - `YW_CHAT_MODEL=sonnet` (or `opus`, `haiku`) in niri's environment picks the Claude model.
-- Her personality is the `PERSONA` text in `bin/yw-chat`.
 - The service log is at `~/.cache/yw-chat.log`.
 - Test commands from the terminal:
-  - `yourwife key chat` opens the chat;
+  - `yourwife mod chat open chat|memory|new|history` opens a window.
   - `yourwife mod chat send_text Hi` sends a message.
 
 ## Roadmap
 
-- ChatGPT and Gemini as alternatives.
+- More sources: DeepSeek, Grok, Mistral, and local models via Ollama.
 - Her voice, emotions and motions reacting to the conversation.
 
 ## License
