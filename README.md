@@ -1,4 +1,4 @@
-# your-wife-niri-chat
+# yourwife-niri-chat
 
 Мод для **[yourwife-linux-niri](https://github.com/fort1sss/yourwife-linux-niri)**: режим **«Інтелект (Система чатів)»**. Героїні Your Wife стають персонажами, з якими можна говорити через ШІ: **Claude**, **ChatGPT** або **Gemini**. Кожна має свій характер, пам'ять і власний розвиток.
 
@@ -62,7 +62,7 @@
 ## Встановлення
 
 ```bash
-git clone https://github.com/fort1sss/your-wife-niri-chat && cd your-wife-niri-chat
+git clone https://github.com/fort1sss/yourwife-niri-chat && cd yourwife-niri-chat
 ./install.sh
 ```
 Встанови ШІ, які хочеш використовувати:

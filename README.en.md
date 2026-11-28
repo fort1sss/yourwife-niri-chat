@@ -1,4 +1,4 @@
-# your-wife-niri-chat
+# yourwife-niri-chat
 
 A mod for **[yourwife-linux-niri](https://github.com/fort1sss/yourwife-linux-niri)** that adds an **Intelligence (chat system)** mode. Your Wife characters become personas you can talk to through **Claude**, **ChatGPT** or **Gemini**. Each persona has her own personality and memory, and changes over time.
 
@@ -58,7 +58,7 @@ All three run without tools or file access. The service adds the memory and rece
 ## Install
 
 ```bash
-git clone https://github.com/fort1sss/your-wife-niri-chat && cd your-wife-niri-chat
+git clone https://github.com/fort1sss/yourwife-niri-chat && cd yourwife-niri-chat
 ./install.sh
 ```
 Install the AIs you want:

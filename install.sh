@@ -1,5 +1,5 @@
 #!/bin/bash
-# Installs the your-wife-niri-chat mod for the current user.
+# Installs the yourwife-niri-chat mod for the current user.
 # Needs yourwife-linux-niri (https://github.com/fort1sss/yourwife-linux-niri) with the mod hooks.
 set -e
 cd "$(dirname "$(readlink -f "$0")")"

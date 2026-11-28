@@ -1,4 +1,4 @@
-// your-wife-niri-chat — чат із героїнею Your Wife.
+// yourwife-niri-chat — чат із героїнею Your Wife.
 // Include from ~/.config/niri/config.kdl:   include "yw-chat.kdl"   (install.sh adds it)
 
 // Вікна мода (чат, «Пам'ять», «Новий персонаж», «Історія»): плаваючі, з фокусом; чат ставить поруч із героїнею yw-chat.
