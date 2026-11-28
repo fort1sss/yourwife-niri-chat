@@ -29,6 +29,7 @@ When it's on:
   - **a game log**, only for the time she was the active character: game start and exit, model and emotion changes, size, hide/show, pin, chat window open/close. Events between messages arrive with the next message, timestamped.
 
   So a prompt can say she knows she is a digital model and treats the game closing as sleep.
+- **She can change her own emotions.** A separate switch in Settings, shown only in Intelligence mode. When it's on, she can end a reply with a hidden line `⟦емоції: +Blush, -Tongue⟧`. You never see it; the emotions switch on or off on her model straight away, and the log records that she did it herself.
 - **She starts the conversation** the first time you open the chat with a new character.
 
 ## How it works

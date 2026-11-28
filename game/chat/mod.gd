@@ -73,12 +73,15 @@ func _apply_enabled() -> void:
 		lk.register_hotkey("chat", "Чат з героїнею", "Chat with the character", str(_setting("chat_key", "Mod+Ctrl+M")), toggle)
 		lk.register_menu_item(MENU_ID, "Пам'ять", "Memory", func(): memory.open_memory())
 		lk.character_filter = _allowed_models
+		lk.register_settings_toggle("agent_emotions", "Персонаж сам змінює свої емоції", "Character changes her own emotions",
+			func(): return bool(_setting("agent_emotions", false)), func(on): _set_setting("agent_emotions", on))
 	else:
 		var k: String = lk.get_hotkey("chat")
 		if k != "":
 			_set_setting("chat_key", k)          # запам'ятати, щоб повернути при наступному вмиканні
 		lk.unregister_hotkey("chat")
 		lk.unregister_menu_item(MENU_ID)
+		lk.unregister_settings_toggle("agent_emotions")
 		lk.character_filter = Callable()
 		if _win:
 			_win.hide()
@@ -514,6 +517,9 @@ func _read_out() -> void:
 	var scroll := false
 	for line in data.split("\n", false):
 		var msg = JSON.parse_string(line)
+		if typeof(msg) == TYPE_DICTIONARY and msg.get("type") == "emotions":
+			_agent_emotions(msg)
+			continue
 		if typeof(msg) != TYPE_DICTIONARY or msg.get("id") == null:
 			continue
 		var lbl: Label = _bubbles.get(int(msg["id"]))
@@ -528,6 +534,8 @@ func _read_out() -> void:
 				fit_bubble(lbl.get_parent().get_parent())
 				scroll = true
 			"done":
+				lbl.text = lbl.text.strip_edges()
+				fit_bubble(lbl.get_parent().get_parent())
 				_bubbles.erase(int(msg["id"]))
 			"error":
 				lbl.text = str(msg.get("text", ""))
@@ -663,12 +671,13 @@ func _watch_state() -> void:
 		if old["model"] != st["model"]:
 			game_event("Твою модель змінено: «%s» → «%s»." % [_model_name(old["model"]), mname])
 			_model_since = Time.get_ticks_msec()
+		var who := "Ти сама " if Time.get_ticks_msec() - _agent_emo_ms < 1500 else ""
 		for e in st["emotions"]:
 			if not (old["emotions"] as Array).has(e):
-				game_event("Увімкнено емоцію/вираз «%s»." % e)
+				game_event((who + "увімкнула емоцію/вираз «%s»." if who != "" else "Увімкнено емоцію/вираз «%s».") % e)
 		for e in old["emotions"]:
 			if not (st["emotions"] as Array).has(e):
-				game_event("Вимкнено емоцію/вираз «%s»." % e)
+				game_event((who + "вимкнула емоцію/вираз «%s»." if who != "" else "Вимкнено емоцію/вираз «%s».") % e)
 		if old["hidden"] != st["hidden"]:
 			game_event("Тебе приховали з екрана." if st["hidden"] else "Тебе знову показали на екрані.")
 		if old["locked"] != st["locked"]:
@@ -763,3 +772,30 @@ func _export_done(pid: String, cid: String, rel: String) -> void:
 			var emo := ", ".join(PackedStringArray(lk.get("_active")))
 			note = "на знімку ввімкнені емоції: " + emo if emo != "" else ""
 	command({"type": "model_info", "persona": pid, "model": cid, "model_name": _model_name(cid), "files": rel, "preview_note": note})
+
+# ───────────── Персонаж сам змінює свої емоції (перемикач у «Налаштуваннях») ─────────────
+# Служба вирізає з відповіді ШІ рядок ⟦емоції: +Назва, -Назва⟧ і надсилає сюди {"type":"emotions",...}.
+var _agent_emo_ms := 0
+
+func _agent_emotions(msg: Dictionary) -> void:
+	if not is_enabled() or not bool(_setting("agent_emotions", false)):
+		return
+	var known := {}
+	for g in lk.expr_groups():
+		for it in g["items"]:
+			known[str(it).to_lower()] = str(it)
+	var act: Array = lk.get("_active")
+	if msg.get("reset", false):
+		act.clear()
+	for n in msg.get("remove", []):
+		var k = known.get(str(n).to_lower())
+		if k != null:
+			act.erase(k)
+	for n in msg.get("add", []):
+		var k = known.get(str(n).to_lower())
+		if k != null and not act.has(k):
+			act.append(k)
+	_agent_emo_ms = Time.get_ticks_msec()
+	lk._rebuild_expr()
+	lk._save_expr()
+

@@ -499,6 +499,50 @@ def emotion_desc(pid, name):
     return ""
 
 
+# ───────────── персонаж сам змінює свої емоції (перемикач у налаштуваннях гри) ─────────────
+TAG_RE = re.compile(r"⟦\s*емоці[їя]\s*:?\s*(.*?)⟧", re.S | re.I)
+
+
+def agent_emotions_on():
+    return bool(rjson(P("mod_settings.json"), {}).get("agent_emotions"))
+
+
+EMO_SECTION = """
+# ТВОЇ ЕМОЦІЇ НА ЕКРАНІ
+Ти можеш сама вмикати й вимикати свої емоції/вирази — вони одразу видні на твоїй моделі на екрані.
+Для цього в самому кінці відповіді додай ОКРЕМИЙ рядок у форматі:
+⟦емоції: +Назва, -Назва⟧
+«+» — увімкнути, «-» — вимкнути, «0» — скинути всі. Назви — точно як у списку емоцій у розділі «ТВІЙ ВИГЛЯД».
+Користувач цього рядка не бачить — він бачить лише, як змінюється твоя модель. Роби це природно,
+коли змінюється твій настрій чи ситуація (а не в кожному повідомленні), і пам'ятай, що саме зараз
+увімкнено (розділ «ЗАРАЗ»). Одяг і вигляд міняй лише тоді, коли для цього є причина в розмові."""
+
+
+def visible_text(full):
+    """Те, що бачить користувач: без рядків ⟦емоції: …⟧ (і без незакритого, поки він ще друкується)."""
+    t = TAG_RE.sub("", full)
+    i = t.find("⟦")
+    if i >= 0:
+        t = t[:i]
+    return t
+
+
+def parse_emotions(full):
+    add, rem, reset = [], [], False
+    for body in TAG_RE.findall(full or ""):
+        for tok in re.split(r"[,;\n]", body):
+            tok = tok.strip()
+            if not tok:
+                continue
+            if tok in ("0", "-0", "скинути", "off"):
+                reset = True
+            elif tok[0] in "+-−":
+                (add if tok[0] == "+" else rem).append(tok[1:].strip(" «»\"'"))
+            else:
+                add.append(tok.strip(" «»\"'"))
+    return add, rem, reset
+
+
 def build_system(p):
     profile = rjson(P("profile.json"), {})
     me = (profile.get("user_name") or "").strip() or "так, як він сам попросить (поки ти не знаєш його імені)"
@@ -525,7 +569,7 @@ def build_system(p):
     if recent:
         lines = [f"{'Він' if m['who'] == 'me' else name}: {m['text']}" for m in recent]
         extra += "\n# ОСТАННІ ПОВІДОМЛЕННЯ (продовжуй розмову звідси)\n" + "\n".join(lines) + "\n"
-    return text + extra + EXISTENCE + look_section(p["id"]) + TECH
+    return text + extra + EXISTENCE + look_section(p["id"]) + (EMO_SECTION if agent_emotions_on() else "") + TECH
 
 
 def update_memory(p, sid):
@@ -608,8 +652,12 @@ class ClaudeSession:
                 e = ev.get("event", {})
                 d = e.get("delta", {})
                 if e.get("type") == "content_block_delta" and d.get("type") == "text_delta" and self.queue:
-                    self.queue[0][1] += d.get("text", "")
-                    emit({"id": self.queue[0][0], "type": "delta", "text": d.get("text", "")})
+                    q = self.queue[0]
+                    shown = visible_text(q[1])
+                    q[1] += d.get("text", "")
+                    now = visible_text(q[1])
+                    if now.startswith(shown) and len(now) > len(shown):
+                        emit({"id": q[0], "type": "delta", "text": now[len(shown):]})
             elif ev.get("type") == "result" and self.queue:
                 with self.lock:
                     rid, text = self.queue.pop(0)
@@ -649,7 +697,7 @@ class OneShotSession:
             prompt = f"Його нове повідомлення:\n{text}\n\nНапиши відповідь {name} (лише репліку персонажа)."
             ok, out = run_once(self.sid, prompt, system=build_system(p))
             if ok:
-                emit({"id": rid, "type": "delta", "text": out.strip()})
+                emit({"id": rid, "type": "delta", "text": visible_text(out).strip()})
             self.queue.remove(rid)
             self.on_done(rid, out.strip() if ok else None, None if ok else out)
 
@@ -778,7 +826,7 @@ class Service:
             self.state, self.detail = "nopersona", ""
             return
         sid = p.get("source", "claude")
-        sig = (p["id"], sid, p.get("rev", 0))
+        sig = (p["id"], sid, p.get("rev", 0), agent_emotions_on())
         if self.session and self.sig == sig and self.session.alive():
             self.persona = p
             return
@@ -814,6 +862,10 @@ class Service:
                 err = "Я не можу відповісти — вхід у ШІ злетів. Пам'ять → Підключити джерело."
             emit({"id": rid, "type": "error", "text": err[:400]})
         else:
+            add, rem, reset = parse_emotions(text)
+            if (add or rem or reset) and agent_emotions_on():
+                emit({"type": "emotions", "add": add, "remove": rem, "reset": reset})
+            text = visible_text(text).strip()
             if rid is not None and self.persona:
                 add_history(self.persona["id"], "her", text)
             emit({"id": rid, "type": "done"})
