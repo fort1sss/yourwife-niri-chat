@@ -591,3 +591,24 @@ func debug_windows() -> String:
 			o.append("%s pos=%s size=%s ds_pos=%s" % [w.title, w.position, w.size, DisplayServer.window_get_position(w.get_window_id())])
 	o.append("root ds_pos=%s" % DisplayServer.window_get_position())
 	return " | ".join(o)
+
+# діагностика миші: yourwife mod chat mouse_debug 1 — кожне вікно гри пише свої події миші в mouse_debug.txt
+var _mdbg: FileAccess
+func mouse_debug(on: String) -> String:
+	if on == "1":
+		_mdbg = FileAccess.open(DIR + "mouse_debug.txt", FileAccess.WRITE)
+		for w in [get_tree().root] + get_tree().root.find_children("*", "Window", true, false):
+			var ww: Window = w
+			if not ww.window_input.is_connected(_mdbg_ev.bind(ww)):
+				ww.window_input.connect(_mdbg_ev.bind(ww))
+		return "on"
+	_mdbg = null
+	return "off"
+
+func _mdbg_ev(e: InputEvent, w: Window) -> void:
+	if _mdbg == null or not (e is InputEventMouse):
+		return
+	var hv := FileAccess.get_file_as_string("user://linux_hover.txt")
+	_mdbg.store_line("%d %s %s pos=%s pass=%s hover=%s" % [Time.get_ticks_msec(), w.title.left(14), e.get_class().replace("InputEventMouse", ""),
+		e.position, w.mouse_passthrough, hv.left(14)])
+	_mdbg.flush()
