@@ -67,8 +67,6 @@ func set_enabled(on: bool) -> void:
 	else:
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(ENABLED))
 	_apply_enabled()
-	if on and active_pid() == "":
-		memory.open_memory()                     # перший раз — одразу створити персонажа
 
 func _apply_enabled() -> void:
 	if is_enabled():
