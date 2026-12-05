@@ -39,8 +39,8 @@ When it's on:
 | `game/chat/mod.gd` | Intelligence mode in the game: settings switch, menu entry, hotkey, click, chat window, model filter |
 | `game/chat/memory.gd` | The Memory, New character and Chat history windows |
 | `game/chat/prompts/*.md` | The two base personalities, each with a memory and personality-growth section |
-| `bin/yw-chat` | Background service: starts the active persona's AI with the game, relays messages, keeps history, updates memory, opens source sign-in, and places the chat window next to her |
-| `niri/yw-chat.kdl` | Window rules and service autostart |
+| `bin/yw-chat` | Background service: starts the active persona's AI with the game, relays messages, keeps history, updates memory, opens source sign-in, and places the chat window next to her. It runs only while the game runs: `yw-run` from [yourwife-linux-niri](https://github.com/fort1sss/yourwife-linux-niri) starts and stops it (a link in `~/.config/yourwife/run.d/`); after the game closes it finishes the memory update and exits |
+| `niri/yw-chat.kdl` | Window rules |
 
 **How the service talks to each AI:**
 - **Claude:** Claude Code (`claude -p`, streamed).
@@ -68,7 +68,7 @@ Install the AIs you want:
 - Gemini: `sudo pacman -S gemini-cli`
 
 Then:
-1. Log out of niri and back in.
+1. Restart the game (its Steam launch options must be `~/.local/bin/yw-run %command%`, see yourwife-linux-niri).
 2. Turn on **Intelligence** in the game settings.
 3. In the Memory window, connect a source and create a character.
 

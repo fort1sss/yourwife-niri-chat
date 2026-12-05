@@ -749,6 +749,8 @@ class Service:
         self.persona = None          # dict активного персонажа, для якого запущена сесія
         self.sig = None              # (pid, source) поточної сесії
         self.since_memory = 0
+        self.mem_threads = []        # фонові оновлення пам'яті (SIGTERM чекає, поки вони допишуться)
+        self.quit = False            # SIGTERM: гру закрито, yw-run зупиняє служби
         self.state, self.detail = "offline", ""
         self.last_status = 0
 
@@ -809,12 +811,18 @@ class Service:
         if self.persona and self.persona.get("id") == pid:
             self.pending_events.append(text)
 
+    def memory_later(self, p, sid):
+        """Update the persona's memory in the background (remembered, so a SIGTERM waits for it)."""
+        th = threading.Thread(target=update_memory, args=(p, sid), daemon=True)
+        th.start()
+        self.mem_threads = [x for x in self.mem_threads if x.is_alive()] + [th]
+
     def stop_session(self, memory=True):
         if self.session:
             self.session.stop()
         if memory and self.persona and self.since_memory:
             p, sid = self.persona, self.persona.get("source")
-            threading.Thread(target=update_memory, args=(p, sid), daemon=True).start()
+            self.memory_later(p, sid)
         self.session, self.sig, self.since_memory = None, None, 0
 
     def ensure_session(self):
@@ -911,7 +919,7 @@ class Service:
                 if self.since_memory >= MEMORY_EVERY:
                     p, sid = self.persona, self.persona.get("source")
                     self.since_memory = 0
-                    threading.Thread(target=update_memory, args=(p, sid), daemon=True).start()
+                    self.memory_later(p, sid)
             else:
                 self.session.send(m.get("id"), self.with_context(GREET))
         self.write_status(force=True)
@@ -927,6 +935,16 @@ class Service:
         os.makedirs(MOD, exist_ok=True)
         off, was = 0, False
         while True:
+            if self.quit:
+                # SIGTERM (yw-run stops the helpers when the game exits): close the session, finish the memory, exit
+                if was:
+                    self.event("Гру закрито.")
+                    self.stop_session()
+                for th in self.mem_threads:
+                    th.join(timeout=110)
+                self.state = "offline" if self.enabled() else "disabled"
+                self.write_status()
+                return
             running = game_running() and self.enabled()
             if running and not was:
                 self.event("Гру запущено.")
@@ -968,5 +986,6 @@ class Service:
 
 
 if __name__ == "__main__":
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
-    Service().run()
+    svc = Service()
+    signal.signal(signal.SIGTERM, lambda *_: setattr(svc, "quit", True))
+    svc.run()

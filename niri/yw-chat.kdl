@@ -11,5 +11,5 @@ window-rule {
     focus-ring { off; }
 }
 
-// Фонова служба: щойно запускається гра — у фоні стартує чат-бот (restarts itself).
-spawn-sh-at-startup "while true; do @BIN@/yw-chat; sleep 2; done"
+// Фонова служба yw-chat не стартує з niri: install.sh кладе посилання на неї в ~/.config/yourwife/run.d/,
+// і yw-run (yourwife-linux-niri) запускає її разом із грою та зупиняє, коли гра закривається.
