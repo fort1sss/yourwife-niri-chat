@@ -289,6 +289,8 @@ func make_window(title: String, heading: String, size: Vector2i) -> Array:
 	return [w, col]
 
 func show_window(w: Window) -> void:
+	if w.size != w.min_size:
+		w.size = w.min_size                    # вікна мода фіксованого розміру (niri міг нав'язати інший)
 	w.position = Vector2i.ZERO                 # для Wine вікна стоять у (0,0); на екрані їх ставить niri
 	w.show()
 	lk.report_window_size(w)
@@ -598,8 +600,8 @@ func test_create(name: String) -> String:
 func debug_windows() -> String:
 	var o := []
 	for w in get_tree().root.find_children("*", "Window", true, false):
-		if w.visible:
-			o.append("%s pos=%s size=%s ds_pos=%s" % [w.title, w.position, w.size, DisplayServer.window_get_position(w.get_window_id())])
+		if w.visible or w.size.x >= 1000:
+			o.append("%s[%s] vis=%s pos=%s size=%s path=%s" % [w.title, w.get_class(), w.visible, w.position, w.size, str(w.get_path()).right(60)])
 	o.append("root ds_pos=%s" % DisplayServer.window_get_position())
 	return " | ".join(o)
 
